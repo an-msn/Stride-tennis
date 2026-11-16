@@ -178,7 +178,7 @@ def sample_and_autolabel(video_paths, raw_out_dir, det_weights, sample_fps=2.0):
 
 def interactive_review_ui(raw_out_dir):
     """
-    Step 3B of README: Interactive OpenCV Label Reviewer & Motion-Blur Fixer.
+     Interactive OpenCV Label Reviewer & Motion-Blur Fixer.
     - Left-click & drag  : Draw 'tennis-ball' (Class 0 - Green)
     - Right-click & drag : Draw 'tennis-racket' (Class 1 - Orange)
     - 'd' key            : Delete last box on current frame
@@ -352,10 +352,10 @@ def interactive_review_ui(raw_out_dir):
 
 
 def build_split_and_train(
-    raw_out_dir, dataset_dir, base_weights, epochs=35, batch_size=2
+    raw_out_dir, dataset_dir, base_weights, epochs=45, batch_size=2
 ):
     """
-    Step 4 of README:
+    Step 4:
     1. Split reviewed 2 FPS frames 80% train / 20% val.
     2. Train YOLO26s at 1024x1024 stretched (rect=False) with brightness/exposure jitter.
     3. Use native FP32 (amp=False) on GTX 1650 to prevent FP16 NaN gradient instability.

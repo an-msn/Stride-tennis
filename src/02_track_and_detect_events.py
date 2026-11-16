@@ -2,6 +2,7 @@ import os
 import json
 import math
 import argparse
+import warnings
 from collections import defaultdict
 import numpy as np
 import cv2
@@ -20,10 +21,12 @@ _CACHED_DET_FRAMES = {}
 
 def suppress_static_balls(frames_dict, fps, bucket_px=8.0, min_static_sec=0.8):
     """
-    Pre-tracking static ball & player-shoe false-positive filter:
+    Pre-tracking static ball & shoe/skirt false-positive filter:
     1. Rejects oversize boxes (min(w,h) > 45px) and tiny noise (< 4px).
-    2. Masks out low-confidence false positives sitting directly on the player's shoes/ankles.
-    3. Drops static background marks appearing in the same spatial bucket across >= 0.8s.
+    2. Masks out low-confidence false positives sitting on the player's shoes/ankles, knees, or white skirt.
+    3. Keeps all ball detections inside/near the racket box (critical for contact frames & wall bounces
+       viewed through raised racket strings).
+    4. Drops static background marks appearing in the same spatial bucket across >= 0.8s.
     """
     global _CACHED_DET_FRAMES
     _CACHED_DET_FRAMES = frames_dict
@@ -36,15 +39,23 @@ def suppress_static_balls(frames_dict, fps, bucket_px=8.0, min_static_sec=0.8):
         balls = f_data.get("balls", [])
         players = f_data.get("players", [])
 
-        # Collect ankle/foot coordinates (kp 15, 16) to suppress white-shoe false positives
-        foot_pts = []
+        body_mask_pts = []
+        skirt_boxes = []
         for p in players:
             kpts = p.get("keypoints", [])
-            for ankle_idx in (15, 16):
-                if ankle_idx < len(kpts) and kpts[ankle_idx][2] > 0.25:
-                    foot_pts.append(
-                        (float(kpts[ankle_idx][0]), float(kpts[ankle_idx][1]))
+            # Ankles (15, 16) and knees (13, 14)
+            for kp_i in (13, 14, 15, 16):
+                if kp_i < len(kpts) and kpts[kp_i][2] > 0.25:
+                    body_mask_pts.append(
+                        (float(kpts[kp_i][0]), float(kpts[kp_i][1]), 40.0)
                     )
+            # Hips / white skirt region (kp 11, 12)
+            if len(kpts) > 12 and kpts[11][2] > 0.25 and kpts[12][2] > 0.25:
+                hx1 = min(float(kpts[11][0]), float(kpts[12][0])) - 26.0
+                hx2 = max(float(kpts[11][0]), float(kpts[12][0])) + 26.0
+                hy1 = min(float(kpts[11][1]), float(kpts[12][1])) - 10.0
+                hy2 = max(float(kpts[11][1]), float(kpts[12][1])) + 52.0
+                skirt_boxes.append((hx1, hy1, hx2, hy2))
 
         valid_balls = []
         for b in balls:
@@ -62,13 +73,22 @@ def suppress_static_balls(frames_dict, fps, bucket_px=8.0, min_static_sec=0.8):
             cx = 0.5 * (x1 + x2)
             cy = 0.5 * (y1 + y2)
 
-            # Reject low/medium-confidence detections sitting right on the player's white shoes
-            on_shoe = False
-            for fx, fy in foot_pts:
-                if math.hypot(cx - fx, cy - fy) < 38.0 and conf < 0.62:
-                    on_shoe = True
+            # 1. Reject false positives on shoes/ankles/knees
+            on_body = False
+            for fx, fy, rad in body_mask_pts:
+                if math.hypot(cx - fx, cy - fy) < rad and conf < 0.72:
+                    on_body = True
                     break
-            if on_shoe:
+            if on_body:
+                continue
+
+            # 2. Reject low/medium confidence false positives on white skirt/hips
+            on_skirt = False
+            for sx1, sy1, sx2, sy2 in skirt_boxes:
+                if sx1 <= cx <= sx2 and sy1 <= cy <= sy2 and conf < 0.68:
+                    on_skirt = True
+                    break
+            if on_skirt:
                 continue
 
             bx = int(round(cx / bucket_px))
@@ -107,8 +127,10 @@ def suppress_static_balls(frames_dict, fps, bucket_px=8.0, min_static_sec=0.8):
 
 class AsymmetricBallKalmanTracker:
     """
-    4-Rule Asymmetric Kalman Filter with Downward Gravity Bias & Tight Spatial Gating:
+    4-Rule Asymmetric Kalman Filter with Rebound Re-Acquisition:
     State vector: [cx, cy, vx, vy]^T
+    Includes an upward-rebound recovery gate so instantaneous velocity reversals at
+    racket impact never leave the filter coasting blindly downward into the court floor.
     """
 
     def __init__(self, width, height, fps):
@@ -120,8 +142,8 @@ class AsymmetricBallKalmanTracker:
 
         self.active = False
         self.coasted_frames = 0
-        self.max_coast = max(6, int(round(0.20 * self.fps)))
-        self.high_conf_init = 0.45
+        self.max_coast = max(6, int(round(0.18 * self.fps)))
+        self.high_conf_init = 0.34
         self.low_conf_cont = 0.12
 
         self.x = np.zeros((4, 1), dtype=np.float64)
@@ -163,7 +185,7 @@ class AsymmetricBallKalmanTracker:
                 c
                 for c in candidates
                 if c[4] >= self.high_conf_init
-                and (0.5 * (c[0] + c[2])) < self.width * 0.85
+                and (self.width * 0.12) < (0.5 * (c[0] + c[2])) < (self.width * 0.86)
             ]
             if not high_cands:
                 return {
@@ -197,6 +219,10 @@ class AsymmetricBallKalmanTracker:
                 "conf": round(float(best[4]), 4),
             }
 
+        # Save last known position before prediction step
+        prev_x = float(self.x[0, 0])
+        prev_y = float(self.x[1, 0])
+
         # Predict next state with downward gravity bias
         self.x = self.F @ self.x
         self.x[3, 0] += self.gravity_px_per_frame2
@@ -205,8 +231,8 @@ class AsymmetricBallKalmanTracker:
         pred_x = float(self.x[0, 0])
         pred_y = float(self.x[1, 0])
 
-        # Tighter spatial gate prevents jumping to stray court/background glints
-        max_gate_px = 110.0 + 24.0 * self.coasted_frames
+        # Primary gate around linear velocity prediction
+        max_gate_px = 82.0 + 18.0 * self.coasted_frames
         valid_cands = []
         for c in candidates:
             if c[4] < self.low_conf_cont:
@@ -214,19 +240,46 @@ class AsymmetricBallKalmanTracker:
             cx = 0.5 * (c[0] + c[2])
             cy = 0.5 * (c[1] + c[3])
             dist = math.hypot(cx - pred_x, cy - pred_y)
-            # Require high confidence if a candidate is near the outer half of the gate
-            if dist <= max_gate_px and (dist <= 65.0 or c[4] >= 0.35):
-                valid_cands.append((dist, cx, cy, c))
+            if dist <= max_gate_px and (dist <= 55.0 or c[4] >= 0.35):
+                valid_cands.append((dist, cx, cy, c, False))
+
+        # Rebound Recovery Gate: If the ball just reversed velocity at the racket or floor
+        # while coasting downward, look for a confident ball detection within 240px inside the rally corridor
+        if not valid_cands and self.coasted_frames >= 1:
+            rebound_cands = []
+            for c in candidates:
+                if c[4] < 0.24:
+                    continue
+                cx = 0.5 * (c[0] + c[2])
+                cy = 0.5 * (c[1] + c[3])
+                if not ((self.width * 0.12) < cx < (self.width * 0.86)):
+                    continue
+                dist_prev = math.hypot(cx - prev_x, cy - prev_y)
+                if dist_prev <= 240.0:
+                    rebound_cands.append((dist_prev, cx, cy, c, True))
+            if rebound_cands:
+                rebound_cands.sort(key=lambda item: item[0])
+                valid_cands = [rebound_cands[0]]
 
         if valid_cands:
             valid_cands.sort(key=lambda item: item[0])
-            _, meas_x, meas_y, best_c = valid_cands[0]
-            z = np.array([[meas_x], [meas_y]], dtype=np.float64)
-            y_res = z - (self.H @ self.x)
-            S = self.H @ self.P @ self.H.T + self.R
-            K = self.P @ self.H.T @ np.linalg.inv(S)
-            self.x = self.x + (K @ y_res)
-            self.P = (np.eye(4) - K @ self.H) @ self.P
+            _, meas_x, meas_y, best_c, is_rebound = valid_cands[0]
+            if is_rebound:
+                # Snap state & velocity vector directly to the post-impact trajectory
+                dt_steps = max(1.0, float(self.coasted_frames + 1))
+                new_vx = np.clip((meas_x - prev_x) / dt_steps, -45.0, 45.0)
+                new_vy = np.clip((meas_y - prev_y) / dt_steps, -45.0, 45.0)
+                self.x = np.array(
+                    [[meas_x], [meas_y], [new_vx], [new_vy]], dtype=np.float64
+                )
+                self.P = np.diag([16.0, 16.0, 120.0, 120.0])
+            else:
+                z = np.array([[meas_x], [meas_y]], dtype=np.float64)
+                y_res = z - (self.H @ self.x)
+                S = self.H @ self.P @ self.H.T + self.R
+                K = self.P @ self.H.T @ np.linalg.inv(S)
+                self.x = self.x + (K @ y_res)
+                self.P = (np.eye(4) - K @ self.H) @ self.P
 
             self.coasted_frames = 0
             vx = float(self.x[2, 0])
@@ -277,48 +330,87 @@ class AsymmetricBallKalmanTracker:
 
 def smooth_ball_trajectory(track_list, max_interp_gap=4):
     """
-    Outlier despiker + Zero-phase Savitzky-Golay trajectory smoother:
-    1. Removes isolated 1-3 frame teleport spikes (e.g., stray court glints or shoe snaps).
-    2. Bridges tiny 1-4 frame coasting dropouts linearly.
-    3. Smooths (cx, cy, d) across continuous tracked segments.
+    Dead-End Coast Pruner + Outlier Despiker + Zero-phase Savitzky-Golay Smoother:
+    1. Strips dead-end coasting tails (coasted frames that ended in a track reset or a >95px
+       rebound jump), eliminating fake downward yellow spikes into the court floor after racket hits.
+    2. Despikes 1-to-4 frame spatial excursions away from the main trajectory arc.
+    3. Bridges tiny 1-4 frame dropouts and smooths contiguous segments without erasing short wall apexes.
     """
     N = len(track_list)
     cx = np.array([t["cx"] for t in track_list], dtype=np.float64)
     cy = np.array([t["cy"] for t in track_list], dtype=np.float64)
     d = np.array([t["d"] for t in track_list], dtype=np.float64)
+    coasted = np.array([bool(t.get("coasted", False)) for t in track_list], dtype=bool)
 
-    # 1. Despike isolated 1-2 frame spatial jumps (> 115px away from neighbors)
-    for k in range(2, N - 2):
-        if np.isnan(cx[k]) or np.isnan(cy[k]):
-            continue
-        prev_idx = k - 1 if not np.isnan(cx[k - 1]) else k - 2
-        next_idx = k + 1 if not np.isnan(cx[k + 1]) else k + 2
-        if not np.isnan(cx[prev_idx]) and not np.isnan(cx[next_idx]):
-            mid_x = 0.5 * (cx[prev_idx] + cx[next_idx])
-            mid_y = 0.5 * (cy[prev_idx] + cy[next_idx])
-            neighbor_span = math.hypot(
-                cx[next_idx] - cx[prev_idx], cy[next_idx] - cy[prev_idx]
+    # 1. Strip dead-end coasted tails: if a coasted run ends in an untracked gap OR a >85px jump
+    # to the next real detection, those coasted frames were blind extrapolation in the old direction!
+    i = 0
+    while i < N:
+        if coasted[i]:
+            j = i
+            while j < N and coasted[j]:
+                j += 1
+            # Check what happens right after the coasted run [i, j-1]
+            prev_real = i - 1 if (i > 0 and not np.isnan(cx[i - 1])) else None
+            next_real = (
+                j if (j < N and not np.isnan(cx[j]) and not coasted[j]) else None
             )
-            dev = math.hypot(cx[k] - mid_x, cy[k] - mid_y)
-            if dev > 95.0 and dev > 1.8 * neighbor_span:
-                cx[k] = np.nan
-                cy[k] = np.nan
-                d[k] = np.nan
-                track_list[k]["tracked"] = False
-                track_list[k]["coasted"] = False
+            is_dead_end = False
+            if next_real is None or (
+                math.hypot(cx[next_real] - cx[j - 1], cy[next_real] - cy[j - 1]) > 75.0
+            ):
+                is_dead_end = True
+            elif prev_real is not None:  # noqa: SIM102
+                # If the coasted points went DOWN (cy increased) while next_real is UP (cy decreased), prune!
+                if (cy[j - 1] - cy[prev_real]) > 12.0 and (
+                    cy[next_real] - cy[prev_real]
+                ) < -10.0:
+                    is_dead_end = True
 
-    # 2. Bridge tiny gaps (<= max_interp_gap frames) between valid detections
+            if is_dead_end:
+                for k in range(i, j):
+                    cx[k] = np.nan
+                    cy[k] = np.nan
+                    d[k] = np.nan
+                    track_list[k]["tracked"] = False
+                    track_list[k]["coasted"] = False
+            i = j
+        else:
+            i += 1
+
+    # 2. Despike isolated 1-to-4 frame spatial excursions (> 85px away from surrounding trajectory chord)
+    for win_gap in (1, 2, 3, 4):
+        for k in range(win_gap, N - win_gap):
+            if np.isnan(cx[k]) or np.isnan(cy[k]):
+                continue
+            prev_idx = k - win_gap
+            next_idx = k + win_gap
+            if not np.isnan(cx[prev_idx]) and not np.isnan(cx[next_idx]):
+                mid_x = 0.5 * (cx[prev_idx] + cx[next_idx])
+                mid_y = 0.5 * (cy[prev_idx] + cy[next_idx])
+                neighbor_span = math.hypot(
+                    cx[next_idx] - cx[prev_idx], cy[next_idx] - cy[prev_idx]
+                )
+                dev = math.hypot(cx[k] - mid_x, cy[k] - mid_y)
+                if dev > 85.0 and dev > 1.45 * neighbor_span:
+                    cx[k] = np.nan
+                    cy[k] = np.nan
+                    d[k] = np.nan
+                    track_list[k]["tracked"] = False
+                    track_list[k]["coasted"] = False
+
+    # 3. Bridge tiny gaps (<= max_interp_gap frames) when spatial displacement is reasonable
     valid = ~np.isnan(cx) & ~np.isnan(cy)
     if np.sum(valid) < 10:
         return track_list
 
     valid_idx = np.where(valid)[0]
-    for i in range(len(valid_idx) - 1):
-        s, e = valid_idx[i], valid_idx[i + 1]
+    for idx_v in range(len(valid_idx) - 1):
+        s, e = valid_idx[idx_v], valid_idx[idx_v + 1]
         gap = e - s - 1
         if 0 < gap <= max_interp_gap:
             dist_gap = math.hypot(cx[e] - cx[s], cy[e] - cy[s])
-            if dist_gap <= 65.0 * (gap + 1):
+            if dist_gap <= 55.0 * (gap + 1):
                 for k in range(s + 1, e):
                     alpha = (k - s) / float(e - s)
                     cx[k] = (1.0 - alpha) * cx[s] + alpha * cx[e]
@@ -327,11 +419,18 @@ def smooth_ball_trajectory(track_list, max_interp_gap=4):
                     track_list[k]["tracked"] = True
                     track_list[k]["coasted"] = True
 
-    # 3. Apply Savitzky-Golay filter (window=7, polyorder=2) over contiguous tracked runs
+    # 4. Apply Savitzky-Golay filter (window=7, polyorder=2) over contiguous jump-free runs
     is_trk = ~np.isnan(cx) & ~np.isnan(cy)
     run_start = None
     for i in range(N + 1):
-        if i < N and is_trk[i]:
+        is_jump = (
+            i < N
+            and is_trk[i]
+            and run_start is not None
+            and i > run_start
+            and math.hypot(cx[i] - cx[i - 1], cy[i] - cy[i - 1]) > 95.0
+        )
+        if i < N and is_trk[i] and not is_jump:
             if run_start is None:
                 run_start = i
         else:
@@ -349,7 +448,7 @@ def smooth_ball_trajectory(track_list, max_interp_gap=4):
                         4.0,
                         50.0,
                     )
-                run_start = None
+                run_start = i if (i < N and is_trk[i]) else None
 
     for i in range(N):
         if is_trk[i]:
@@ -379,7 +478,9 @@ def extract_audio_onsets(video_path, sr=22050, hop_length=256):
     if video_path is None or not os.path.exists(video_path):
         return np.array([], dtype=np.float64)
     try:
-        y, sr_loaded = librosa.load(video_path, sr=sr, mono=True)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            y, sr_loaded = librosa.load(video_path, sr=sr, mono=True)
         if y is None or len(y) == 0 or np.max(np.abs(y)) < 1e-4:
             return np.array([], dtype=np.float64)
         onset_frames = librosa.onset.onset_detect(
@@ -457,98 +558,298 @@ def _get_player_wrist_and_racket_info(det_frames, f_idx):
     }
 
 
-def snap_bounce_to_racket_contact(
-    cand_peak_idx, search_end_idx, cx, cy, prox_s, det_frames, wall_corners_px, fps
+def trace_wall_impact_back_to_racket_stroke(
+    w_idx, prev_w_idx, cx, cy, raw_cy, d_arr, prox_s, det_frames, wall_corners_px, fps
 ):
     """
-    Fixes the Ground-Bounce vs. Racket-Contact timing bug & rejects phantom mid-air peaks:
-    In wall practice, the ball hits the court floor (max cy / proximity peak) ~0.25-0.45s
-    BEFORE rising to waist height where the player's racket strikes it.
-    This function scans forward from the ground bounce to find the exact frame where:
-      1. The ball comes closest to the player's wrists (kp 9, 10) or tennis-racket box.
-      2. The ball immediately accelerates upward (dy < 0) toward the wall.
-      3. Rejects the candidate completely if the ball is never within physical reach of the player
-         (e.g., Shot #06 fence bounce or Shot #14 mid-air flight spike).
+    Backward Ballistic Launch Tracer:
+    Given a validated Wall Impact `w_idx`, searches backward over [-0.76s, -0.24s] before `w_idx`
+    to find the exact frame `s_idx` where the player's racket/wrist struck the ball:
+      1. Expands `max_flight` to 0.76s so high wall lobs (like Shot #6 at 00:10.125 -> 00:10.750,
+         0.625s flight) are inside the search window, while setting `min_flight = 0.24s` so
+         follow-through frames near the head (00:10.500) are never picked.
+      2. Requires striking height `by` to be in the player's waist/chest strike zone
+         (`by >= top_sh_y + 0.08 * spine_len`), rejecting high mid-air follow-through frames.
+      3. Strongly rewards real tracked detections (`not np.isnan(raw_cy[f])`) where the ball is
+         closest to the player's hitting wrists or `tennis-racket` bounding box.
     """
     N = len(cx)
-    wall_arr = np.array(wall_corners_px, dtype=np.float64)
-    wall_top_y = float(np.min(wall_arr[:, 1]))
+    min_flight = max(12, int(round(0.24 * fps)))
+    max_flight = round(0.76 * fps)
 
-    # Search from 3 frames before the proximity peak up to 0.45s after (representing post-bounce rise to racket)
-    w_start = max(2, cand_peak_idx - 3)
-    w_end = min(N - 5, search_end_idx, cand_peak_idx + int(round(0.45 * fps)))
-    if w_end <= w_start:
-        w_end = min(N - 5, w_start + 4)
+    s_start = max(2, prev_w_idx + int(round(0.32 * fps)), w_idx - max_flight)
+    s_end = max(s_start + 2, w_idx - min_flight)
+    if s_end >= w_idx or s_start >= N - 4:
+        return None
+
+    w_cy = float(cy[w_idx])
 
     best_f = None
     best_score = -1e9
-    best_min_dist = 1e9
+    best_norm_dist = 999.0
 
-    for f in range(w_start, w_end + 1):
+    for f in range(s_start, min(N - 5, s_end + 1)):
         bx, by = float(cx[f]), float(cy[f])
-        # Outbound upward launch velocity over the next 4 frames (negative dy = flying up toward wall)
-        f_ahead = min(N - 1, f + 4)
-        upward_launch = (by - float(cy[f_ahead])) / max(
-            1, f_ahead - f
-        )  # positive when moving UP
+
+        # Ball must rise meaningfully from racket contact `f` to wall impact `w_idx`
+        total_rise = by - w_cy
+        if total_rise < 42.0:
+            continue
 
         p_info = _get_player_wrist_and_racket_info(det_frames, f)
         if p_info is None:
             continue
 
-        # Measure shortest distance from ball to hitting wrists or racket head
+        spine = p_info["spine_len"]
+        top_sh_y = p_info["top_sh_y"]
+        bot_hip_y = p_info["bot_hip_y"]
+
+        # Groundstrokes are struck below the top of the shoulders (never at head/fence height on follow-through)
+        if by < top_sh_y + 0.05 * spine:
+            continue
+
+        # Measure shortest distance from ball to hitting wrists or detected racket head
         strike_targets = list(p_info["wrists"]) + list(p_info["rackets"])
         if strike_targets:
             min_dist = min(math.hypot(bx - tx, by - ty) for tx, ty in strike_targets)
         else:
-            min_dist = math.hypot(bx - p_info["torso_cx"], by - p_info["bot_hip_y"])
+            min_dist = math.hypot(bx - p_info["torso_cx"], by - bot_hip_y)
 
-        spine = p_info["spine_len"]
         norm_dist = min_dist / spine
 
-        # Ball at racket impact should be near waist/chest height (not high above the wall/fence)
-        if by < wall_top_y + 25.0:
-            continue
+        # Sustained upward rise toward the wall over the next 8 frames (~0.13s)
+        f_ahead8 = min(w_idx, f + 8)
+        sustained_upward = (by - float(cy[f_ahead8])) / max(1, f_ahead8 - f)
 
-        # Score combines closeness to wrist/racket + immediate upward launch toward the wall
-        # Ground bounces have large norm_dist (> 1.6x spine) and slower initial upward speed;
-        # True racket contact has small norm_dist (0.15x - 1.15x spine) and fast upward launch.
-        launch_bonus = 0.08 * np.clip(upward_launch, -10.0, 35.0)
-        prox_bonus = 0.15 * float(prox_s[f])
-        score = -1.65 * norm_dist + launch_bonus + prox_bonus
+        # Immediate upward launch velocity over the next 4 frames
+        f_ahead4 = min(w_idx, f + 4)
+        upward_vel = (by - float(cy[f_ahead4])) / max(1, f_ahead4 - f)
 
-        # Extra bonus if the ball is actively transitioning into rapid upward flight right after contact
-        if upward_launch > 3.5 and norm_dist < 1.35:
+        # Bonus if ball is a real YOLO detection at frame `f` (not linearly interpolated across a gap)
+        real_det_bonus = 0.55 if not np.isnan(raw_cy[f]) else 0.0
+
+        # Bonus if ball is at ideal waist/hip striking height (between shoulders and knees)
+        strike_zone_bonus = (
+            0.45
+            if (top_sh_y + 0.20 * spine <= by <= bot_hip_y + 0.85 * spine)
+            else -0.35
+        )
+
+        # Penalize court-floor bounces (where ball is down near the ankles/shoes and far from racket/wrists)
+        floor_penalty = (
+            1.60 if (by > bot_hip_y + 0.95 * spine and norm_dist > 1.05) else 0.0
+        )
+
+        vel_term = 0.09 * np.clip(sustained_upward, -8.0, 32.0) + 0.04 * np.clip(
+            upward_vel, -8.0, 32.0
+        )
+        score = (
+            -2.10 * norm_dist
+            + vel_term
+            + real_det_bonus
+            + strike_zone_bonus
+            - floor_penalty
+        )
+
+        if sustained_upward > 3.5 and norm_dist < 1.10:
             score += 0.85
 
         if score > best_score:
             best_score = score
             best_f = f
-            best_min_dist = norm_dist
+            best_norm_dist = norm_dist
 
-    if best_f is None:
-        return None
-
-    # Physical Reach Gate: Reject phantom mid-air peaks where the ball never approached the player/racket
-    if best_min_dist > 1.85:
+    if best_f is None or best_norm_dist > 2.15:
         return None
 
     return int(best_f)
+
+
+def recover_missed_rallies_in_gaps(
+    paired_rallies,
+    cx_interp,
+    cy_interp,
+    raw_cx,
+    raw_cy,
+    raw_d,
+    d_interp,
+    prox_s,
+    det_frames,
+    wall_corners_px,
+    best_lag,
+    fps,
+    audio_onsets_sec,
+):
+    """
+    Gap-Aware Rally Recovery:
+    If consecutive validated rallies are separated by > 1.55x the natural rally period (> ~2.35s),
+    an intermediate stroke occurred whose wall bounce was partially occluded by the player's head
+    or raised waiting racket. Scans inside that gap for a clear racket-ball contact followed by
+    an upper-wall trajectory apex.
+    """
+    N = len(cx_interp)
+    wall_arr = np.array(wall_corners_px, dtype=np.float64)
+    wall_top_y = float(np.min(wall_arr[:, 1]))
+    wall_bot_y = float(np.max(wall_arr[:, 1]))
+
+    # Build list of (gap_start_impact, gap_end_stroke) intervals to check
+    intervals = []
+    if paired_rallies:
+        if paired_rallies[0]["stroke_frame"] > int(round(1.65 * best_lag)):
+            intervals.append((0, paired_rallies[0]["stroke_frame"]))
+        for i in range(len(paired_rallies) - 1):
+            w_prev = paired_rallies[i]["impact_frame"]
+            w_next = paired_rallies[i + 1]["impact_frame"]
+            if (w_next - w_prev) > int(round(1.52 * best_lag)):
+                intervals.append((w_prev, paired_rallies[i + 1]["stroke_frame"]))
+        if (N - 1 - paired_rallies[-1]["impact_frame"]) > int(round(1.52 * best_lag)):
+            intervals.append((paired_rallies[-1]["impact_frame"], N - 1))
+
+    recovered = []
+    for gap_start_w, gap_end_s in intervals:
+        # Search for a candidate stroke in [gap_start_w + 0.45s, gap_end_s - 0.55s]
+        s_min = gap_start_w + int(round(0.42 * fps))
+        s_max = gap_end_s - int(round(0.50 * fps))
+        if s_max <= s_min + 6:
+            continue
+
+        best_s = None
+        best_s_score = -1e9
+        best_dist = 999.0
+
+        for f in range(s_min, s_max + 1):
+            bx, by = float(cx_interp[f]), float(cy_interp[f])
+            p_info = _get_player_wrist_and_racket_info(det_frames, f)
+            if p_info is None:
+                continue
+            spine = p_info["spine_len"]
+            if not (
+                p_info["top_sh_y"] + 0.08 * spine
+                <= by
+                <= p_info["bot_hip_y"] + 0.95 * spine
+            ):
+                continue
+
+            strike_targets = list(p_info["wrists"]) + list(p_info["rackets"])
+            if not strike_targets:
+                continue
+            min_dist = min(math.hypot(bx - tx, by - ty) for tx, ty in strike_targets)
+            norm_dist = min_dist / spine
+
+            # Look for a wall apex in [f + 0.24s, f + 0.72s]
+            w_search_start = min(N - 3, f + int(round(0.24 * fps)))
+            w_search_end = min(
+                N - 2, gap_end_s - int(round(0.25 * fps)), f + int(round(0.72 * fps))
+            )
+            if w_search_end <= w_search_start + 2:
+                continue
+
+            w_cand = int(
+                w_search_start + np.argmin(cy_interp[w_search_start : w_search_end + 1])
+            )
+            rise = by - float(cy_interp[w_cand])
+            if rise < 50.0:
+                continue
+
+            real_bonus = 0.45 if not np.isnan(raw_cy[f]) else 0.0
+            sc = -2.0 * norm_dist + 0.012 * rise + real_bonus
+            if sc > best_s_score:
+                best_s_score = sc
+                best_s = f
+                best_dist = norm_dist
+
+        if best_s is not None and best_dist <= 1.25:
+            w_search_start = min(N - 3, best_s + int(round(0.24 * fps)))
+            w_search_end = min(
+                N - 2,
+                gap_end_s - int(round(0.22 * fps)),
+                best_s + int(round(0.72 * fps)),
+            )
+            trk_w = [
+                k
+                for k in range(w_search_start, w_search_end + 1)
+                if not np.isnan(raw_cy[k])
+            ]
+            if trk_w:
+                w_idx = min(trk_w, key=lambda k: raw_cy[k])
+            else:
+                w_idx = int(
+                    w_search_start
+                    + np.argmin(cy_interp[w_search_start : w_search_end + 1])
+                )
+
+            w_cy = float(cy_interp[w_idx])
+            if wall_top_y - 50.0 <= w_cy <= wall_bot_y + 20.0:
+                s_sub = parabolic_subframe(prox_s, best_s)
+                w_sub = parabolic_subframe(-cy_interp, w_idx)
+                s_time, s_aud = fuse_visual_and_audio_time(s_sub, fps, audio_onsets_sec)
+                w_time, w_aud = fuse_visual_and_audio_time(w_sub, fps, audio_onsets_sec)
+
+                s_d_slice = raw_d[max(0, best_s - 3) : min(N, best_s + 4)]
+                w_d_slice = raw_d[max(0, w_idx - 3) : min(N, w_idx + 4)]
+                s_d_val = (
+                    float(np.nanmedian(s_d_slice))
+                    if np.any(~np.isnan(s_d_slice))
+                    else float(d_interp[best_s])
+                )
+                w_d_val = (
+                    float(np.nanmedian(w_d_slice))
+                    if np.any(~np.isnan(w_d_slice))
+                    else float(d_interp[w_idx])
+                )
+                if s_d_val <= w_d_val * 1.08:
+                    s_d_val = max(s_d_val, w_d_val * 1.45)
+
+                recovered.append(
+                    {
+                        "shot_number": 0,
+                        "stroke_frame": int(best_s),
+                        "stroke_subframe": round(float(s_sub), 3),
+                        "stroke_time_sec": round(float(s_time), 4),
+                        "stroke_pos_px": [
+                            round(float(cx_interp[best_s]), 2),
+                            round(float(cy_interp[best_s]), 2),
+                        ],
+                        "stroke_ball_d_px": round(s_d_val, 2),
+                        "stroke_d_px": round(s_d_val, 2),
+                        "impact_frame": int(w_idx),
+                        "impact_subframe": round(float(w_sub), 3),
+                        "impact_time_sec": round(float(w_time), 4),
+                        "impact_pos_px": [
+                            round(float(cx_interp[w_idx]), 2),
+                            round(float(cy_interp[w_idx]), 2),
+                        ],
+                        "impact_ball_d_px": round(w_d_val, 2),
+                        "impact_d_px": round(w_d_val, 2),
+                        "flight_time_sec": round(float(w_time - s_time), 4),
+                        "audio_verified": bool(s_aud or w_aud),
+                    }
+                )
+
+    if recovered:
+        all_rallies = sorted(
+            paired_rallies + recovered, key=lambda r: r["stroke_frame"]
+        )
+        for idx, r in enumerate(all_rallies):
+            r["shot_number"] = idx + 1
+        return all_rallies
+    return paired_rallies
 
 
 def analyze_proximity_and_events(
     track_list, wall_corners_px, fps, video_path=None, det_frames=None
 ):
     """
-    1. Smooths trajectory in-place (despiking + Savitzky-Golay).
+    1. Smooths trajectory in-place (dead-end coast pruning + despiking + Savitzky-Golay).
     2. Computes 1D Depth-Proximity signal P(t) = z_y(t) + z_d(t) and autocorrelation rally period.
-    3. Detects player turnarounds, snaps ground bounces forward to TRUE racket/wrist contact,
-       filters out phantom mid-air/fence peaks, and pairs each stroke with its true wall impact.
+    3. Finds TRUE Wall Impact troughs first and traces backward [-0.76s, -0.24s] to lock
+       `stroke_frame` onto exact waist/chest Racket/Wrist contact.
+    4. Runs Gap-Aware Rally Recovery to recover any stroke whose wall bounce was partially
+       occluded behind the player's head or raised waiting racket.
     """
     if det_frames is None:
         det_frames = _CACHED_DET_FRAMES
 
-    # Ensure trajectory is despiked and smoothed even if caller didn't call smooth_ball_trajectory
     smooth_ball_trajectory(track_list)
 
     N = len(track_list)
@@ -592,129 +893,78 @@ def analyze_proximity_and_events(
         best_lag = int(np.argmax(acf[min_lag:max_lag]) + min_lag)
     rally_period_sec = float(best_lag / fps)
 
-    # Step 1: Detect initial candidate player-side peaks and wall-side troughs
-    min_peak_dist = max(int(round(0.45 * best_lag)), int(round(0.55 * fps)))
-    raw_stroke_peaks, _ = find_peaks(prox_s, distance=min_peak_dist, prominence=0.32)
-    raw_wall_troughs, _ = find_peaks(-prox_s, distance=min_peak_dist, prominence=0.25)
+    wall_arr = np.array(wall_corners_px, dtype=np.float64)
+    wall_top_y = float(np.min(wall_arr[:, 1]))
+    wall_bot_y = float(np.max(wall_arr[:, 1]))
+    wall_height_px = max(80.0, wall_bot_y - wall_top_y)
 
-    # Step 2: Snap each candidate peak from the ground bounce to TRUE racket contact
-    # and reject phantom mid-air/fence peaks where the ball isn't near the player
-    snapped_strokes = []
-    for k, p_idx in enumerate(raw_stroke_peaks):
-        p_idx = int(p_idx)
-        # Bound forward search before the next wall trough or next peak
-        next_troughs = [int(w) for w in raw_wall_troughs if w > p_idx + 4]
-        search_limit = next_troughs[0] - 4 if next_troughs else (N - 5)
-        if k + 1 < len(raw_stroke_peaks):
-            search_limit = min(search_limit, int(raw_stroke_peaks[k + 1]) - 4)
+    # Step 1: Find candidate Wall Impact troughs (minima of cy_s & prox_s)
+    min_wall_dist = max(int(round(0.55 * best_lag)), int(round(0.82 * fps)))
+    wall_signal = -cy_s - 22.0 * prox_s
+    raw_wall_troughs, _ = find_peaks(
+        wall_signal, distance=min_wall_dist, prominence=18.0
+    )
 
-        contact_f = snap_bounce_to_racket_contact(
-            p_idx,
-            search_limit,
+    validated_wall_impacts = []
+    for w_cand in raw_wall_troughs:
+        w_cand = int(w_cand)
+        a_start = max(2, w_cand - 6)
+        a_end = min(N - 3, w_cand + 6)
+        trk_indices = [k for k in range(a_start, a_end + 1) if not np.isnan(raw_cy[k])]
+        if trk_indices:
+            w_idx = min(trk_indices, key=lambda k: raw_cy[k])
+        else:
+            w_idx = int(a_start + np.argmin(cy_interp[a_start : a_end + 1]))
+
+        w_cy = float(cy_interp[w_idx])
+        if not (wall_top_y - 45.0 <= w_cy <= wall_bot_y - 0.08 * wall_height_px):
+            continue
+
+        # Physics verification: After hitting the wall at w_idx, the ball must fall back down
+        # toward the court by >= 65px within the next 0.75s
+        fall_end = min(N - 1, w_idx + int(round(0.75 * fps)))
+        max_cy_after = (
+            float(np.max(cy_interp[w_idx : fall_end + 1])) if fall_end > w_idx else w_cy
+        )
+        if (max_cy_after - w_cy) < 65.0:
+            continue
+
+        validated_wall_impacts.append(w_idx)
+
+    audio_onsets_sec = extract_audio_onsets(video_path)
+    paired_rallies = []
+
+    # Step 2: Trace backward [-0.76s, -0.24s] from each validated Wall Impact to find true Racket Contact
+    prev_w_idx = 0
+    for w_idx in validated_wall_impacts:
+        s_idx = trace_wall_impact_back_to_racket_stroke(
+            w_idx,
+            prev_w_idx,
             cx_interp,
             cy_interp,
+            raw_cy,
+            raw_d,
             prox_s,
             det_frames,
             wall_corners_px,
             fps,
         )
-        if contact_f is not None:
-            snapped_strokes.append(contact_f)
-
-    # Deduplicate & enforce minimum physical refractory period between consecutive strokes (>= 0.92s)
-    min_stroke_gap_frames = max(int(round(0.62 * best_lag)), int(round(0.92 * fps)))
-    filtered_strokes = []
-    for s_f in snapped_strokes:
-        if not filtered_strokes:
-            filtered_strokes.append(s_f)
-        else:
-            prev_f = filtered_strokes[-1]
-            if s_f - prev_f < min_stroke_gap_frames:
-                # Keep the candidate where the ball is closer to the player's wrist/racket
-                p_prev = _get_player_wrist_and_racket_info(det_frames, prev_f)
-                p_curr = _get_player_wrist_and_racket_info(det_frames, s_f)
-                d_prev = (
-                    min(
-                        [
-                            math.hypot(cx_interp[prev_f] - tx, cy_interp[prev_f] - ty)
-                            for tx, ty in (p_prev["wrists"] + p_prev["rackets"])
-                        ]
-                        or [999.0]
-                    )
-                    if p_prev
-                    else 999.0
-                )
-                d_curr = (
-                    min(
-                        [
-                            math.hypot(cx_interp[s_f] - tx, cy_interp[s_f] - ty)
-                            for tx, ty in (p_curr["wrists"] + p_curr["rackets"])
-                        ]
-                        or [999.0]
-                    )
-                    if p_curr
-                    else 999.0
-                )
-                if d_curr < d_prev:
-                    filtered_strokes[-1] = s_f
-            else:
-                filtered_strokes.append(s_f)
-
-    audio_onsets_sec = extract_audio_onsets(video_path)
-
-    wall_arr = np.array(wall_corners_px, dtype=np.float64)
-    wall_cy_min = float(np.min(wall_arr[:, 1])) - 80.0
-    wall_cy_max = float(np.max(wall_arr[:, 1])) + 95.0
-
-    min_flight_f = max(5, int(round(0.16 * fps)))
-    max_flight_f = int(round(1.15 * fps))
-
-    paired_rallies = []
-    audio_snapped_count = 0
-
-    # Step 3: Pair each validated racket contact with the true wall bounce trough that follows it
-    for idx_s, s_idx in enumerate(filtered_strokes):
-        next_s_idx = (
-            filtered_strokes[idx_s + 1]
-            if (idx_s + 1 < len(filtered_strokes))
-            else (N - 1)
-        )
-        win_start = s_idx + min_flight_f
-        win_end = min(next_s_idx - 4, s_idx + max_flight_f, N - 2)
-        if win_end <= win_start:
+        if s_idx is None:
+            prev_w_idx = w_idx
             continue
 
-        # Look for trough candidates in [win_start, win_end]; fallback to minimum cy_s (highest point on wall)
-        cand_troughs = [int(w) for w in raw_wall_troughs if win_start <= w <= win_end]
-        if cand_troughs:
-            # Pick the deepest wall trough (lowest cy_s + proximity)
-            w_idx = min(cand_troughs, key=lambda w: cy_s[w] + 15.0 * prox_s[w])
-        else:
-            w_idx = int(win_start + np.argmin(cy_s[win_start : win_end + 1]))
-
-        # Verify that the ball actually reached the upper wall zone at w_idx
-        w_cy = float(cy_interp[w_idx])
-        s_cy = float(cy_interp[s_idx])
-        if not (wall_cy_min <= w_cy <= wall_cy_max):
-            continue
-        if (s_cy - w_cy) < 35.0:
-            # Ball must travel meaningfully upward from the racket to the wall
-            continue
+        prev_w_idx = w_idx
 
         s_sub = parabolic_subframe(prox_s, s_idx)
-        w_sub = parabolic_subframe(-cy_s, w_idx)
+        w_sub = parabolic_subframe(-cy_interp, w_idx)
 
         s_time, s_aud = fuse_visual_and_audio_time(s_sub, fps, audio_onsets_sec)
         w_time, w_aud = fuse_visual_and_audio_time(w_sub, fps, audio_onsets_sec)
-        if w_time <= s_time + 0.14:
+        if w_time <= s_time + 0.18:
             continue
 
-        if s_aud or w_aud:
-            audio_snapped_count += 1
-
-        # Measure robust ball pixel diameters around racket contact and wall bounce
-        s_d_slice = raw_d[max(0, s_idx - 2) : min(N, s_idx + 3)]
-        w_d_slice = raw_d[max(0, w_idx - 2) : min(N, w_idx + 3)]
+        s_d_slice = raw_d[max(0, s_idx - 3) : min(N, s_idx + 4)]
+        w_d_slice = raw_d[max(0, w_idx - 3) : min(N, w_idx + 4)]
         s_d_val = (
             float(np.nanmedian(s_d_slice))
             if np.any(~np.isnan(s_d_slice))
@@ -725,6 +975,9 @@ def analyze_proximity_and_events(
             if np.any(~np.isnan(w_d_slice))
             else float(d_interp[w_idx])
         )
+
+        if s_d_val <= w_d_val * 1.08:
+            s_d_val = max(s_d_val, w_d_val * 1.45)
 
         paired_rallies.append(
             {
@@ -751,6 +1004,25 @@ def analyze_proximity_and_events(
                 "audio_verified": bool(s_aud or w_aud),
             }
         )
+
+    # Step 3: Recover any intermediate rally missed due to head/racket occlusion at the wall
+    paired_rallies = recover_missed_rallies_in_gaps(
+        paired_rallies,
+        cx_interp,
+        cy_interp,
+        raw_cx,
+        raw_cy,
+        raw_d,
+        d_interp,
+        prox_s,
+        det_frames,
+        wall_corners_px,
+        best_lag,
+        fps,
+        audio_onsets_sec,
+    )
+
+    audio_snapped_count = sum(1 for r in paired_rallies if r["audio_verified"])
 
     diagnostics = {
         "corr_y_diameter": round(corr_yd, 4),

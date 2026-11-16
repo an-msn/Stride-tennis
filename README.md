@@ -1,16 +1,16 @@
 # STRIDE Tennis AI: Monocular Wall-Practice Telemetry & Biomechanics Engine
 
-**STRIDE** (*Stroke Tracking, Rally Intelligence & Dynamic Evaluation*) is an offline, single-camera computer vision (**Monocular CV** *[single-camera 3D vision]*) pipeline that transforms standard smartphone video of tennis wall practice into 3D ball speed telemetry, 2D wall shot-placement maps, and biomechanical posture coaching—running 100% locally on consumer GPUs (tested on an NVIDIA GTX 1650 with 4GB VRAM).
+**STRIDE** (*Stroke Tracking, Rally Intelligence & Dynamic Evaluation*) is an offline, single-camera computer vision (**Monocular CV** *[single-camera 3D vision]*) pipeline that transforms standard smartphone video of tennis wall practice into 3D ball speed telemetry, 2D wall shot-placement maps, and biomechanical posture coaching—running $100\%$ locally on consumer GPUs (tested on an NVIDIA GTX 1650 with $4\text{ GB}$ VRAM).
 
 ---
 
 ## 1. Quick Overview (How This Works)
 
 * **Input:** Video recorded from a single stationary camera ($1080\text{p}$ at $30\text{--}60\text{ FPS}$).
-* **Local GPU Perception:** High-resolution $1024 \times 1024$ stretched **YOLO26s** *[real-time object detector]* for tiny, fast-moving tennis ball and racket detection + **YOLO26s-pose** *[human skeletal joint tracker]* for 17-keypoint body tracking.
-* **Physics & Signal Processing:** A gravity-biased **Kalman Filter** *[predictive motion tracker]*, a 1D **Z-Score** *[standardized statistical deviation]* depth-proximity wave, **Autocorrelation** *[repeating wave pattern math]* for rally timing, **Parabolic Interpolation** *[3-point sub-frame curve fitting]*, and **Pinhole Camera Calibration** *[focal-length depth geometry]*.
-* **Biomechanics Engine:** Evaluates a $220\text{ ms}$ pre-contact loading window to measure peak knee flexion angles ($^\circ$) and **Spine-Normalized Spacing** *[rotation-proof ball-to-body distance]* to generate live coaching cues.
-* **AR Video & Dashboard:** Rendered via Python, OpenCV, and SciPy using **Planar Homography** *[2D perspective warp matrix]* and **EMA Smoothing** *[jitter-free moving average]*.
+* **Local GPU Perception:** High-resolution $1024 \times 1024$ stretched **YOLO26s** *[real-time object detector]* fine-tuned for tiny, fast-moving tennis ball ($0.982\text{ mAP50}$, $98.8\%$ precision) and racket ($0.887\text{ mAP50}$, $95.3\%$ precision) detection + **YOLO26s-pose** *[human skeletal joint tracker]* for 17-keypoint body tracking.
+* **Physics & Signal Processing:** A gravity-biased **Kalman Filter** *[predictive motion tracker]* with **Rebound Re-Acquisition** *[post-impact velocity snap]*, **Dead-End Coast Pruning** *[false floor-spike removal]*, a 1D **Z-Score** *[standardized statistical deviation]* depth-proximity wave, **Wall-First Backward Ballistic Tracing** *[apex-to-racket launch solver]*, **Gap-Aware Occlusion Recovery** *[missed rally detector]*, **Autocorrelation** *[repeating wave pattern math]* for rally timing, **Parabolic Interpolation** *[3-point sub-frame curve fitting]*, and **Pinhole Camera Calibration** *[focal-length depth geometry]*.
+* **Biomechanics Engine:** Combines a **4-Signature Stroke Classifier** *[prep, swing vector, wrist coupling & contact anchor]* with a $220\text{ ms}$ pre-contact loading window to measure peak knee flexion angles ($^\circ$) and **Spine-Normalized Spacing** *[rotation-proof ball-to-body distance]* to generate live coaching cues.
+* **AR Video & Dashboard:** Rendered via Python, OpenCV, and SciPy using **Planar Homography** *[2D perspective warp matrix]*, **EMA Smoothing** *[jitter-free moving average]*, and hardware-accelerated H.264 (`avc1`) encoding.
 
 ---
 
@@ -44,9 +44,11 @@ stride-tennis/
 ├── assets/                          # Curated lightweight outputs tracked in Git for showcase
 │   ├── sample_diagnostics.png       # 3-panel trajectory, proximity wave & autocorrelation plot
 │   └── sample_metrics.csv           # Validated shot speeds, wall UV coords & posture cues
+│
 ├── data/
 │   ├── raw_videos/
-│   │   └── sample.mp4               # Input raw tennis wall-practice video
+│   │   ├── sample.mp4               # Input raw tennis wall-practice video 1
+│   │   └── sample2.mp4              # Input raw tennis wall-practice video 2
 │   ├── frames_2fps/                 # Sampled 2 FPS images & YOLO .txt labels (for fine-tuning)
 │   │   ├── images/
 │   │   └── labels/
@@ -70,8 +72,8 @@ stride-tennis/
 │
 └── src/
     ├── 01_setup_and_cache.py        # Pass 0 (Wall Quad GUI) & Pass 1 (Batched GPU Inference)
-    ├── 02_track_and_detect_events.py# Pass 2A (Static Filter, Kalman Tracker, Proximity & Audio)
-    ├── 03_calibrate_and_analyze.py  # Pass 2B (Focal Length Solver, 3D Speed & Biomechanics)
+    ├── 02_track_and_detect_events.py# Pass 2A (Static Filter, Kalman Tracker, Ballistic Tracer)
+    ├── 03_calibrate_and_analyze.py  # Pass 2B (Focal Length Solver, 3D Speed & 4-Cue Biomechanics)
     ├── 04_render_ar_video.py        # Pass 3 (1080p AR Overlays, Mini-Map & Speed Bar Chart)
     └── 05_sample_and_finetune.py    # 2 FPS Sampler, OpenCV Label Reviewer & 1024x1024 Trainer
 ```
@@ -84,8 +86,9 @@ Follow these exact steps on Windows using **Anaconda PowerShell Prompt** to buil
 
 ### Step 4.1: Create & Activate the Conda Environment
 ```powershell
-# Navigate to your project drive and create project folders
-mkdir data\raw_videos, models, cache, outputs, src
+# Navigate to your project folder and create required subdirectories
+cd D:\Pro\stride-tennis
+mkdir data\raw_videos, models, cache, outputs, assets, src
 
 # Create an isolated Python 3.11 environment named 'stride'
 conda create -n stride python=3.11 -y
@@ -100,7 +103,9 @@ pip install torch torchvision torchaudio --index-url https://download.pytorch.or
 
 ### Step 4.3: Install Computer Vision, Signal & Audio Packages
 ```powershell
-pip install ultralytics opencv-python scipy numpy matplotlib librosa tqdm soundfile
+pip install -r requirements.txt
+# Or install directly:
+pip install ultralytics opencv-python scipy numpy matplotlib librosa tqdm soundfile filterpy supervision
 ```
 
 ### Step 4.4: Verify GPU & CUDA Detection
@@ -112,20 +117,20 @@ python -c "import torch, cv2, scipy, librosa, ultralytics; print('CUDA Available
 
 > **(?) Hardware Note — Adapting to Your GPU Specs (Tested on GTX 1650 4GB):**
 > * **Why FP32 is Default (`half=False`, `amp=False`):** The Turing GTX 1650 (TU117) lacks specialized Tensor Cores and can produce `NaN` *[Not-a-Number math overflow]* gradients under 16-bit mixed precision (`FP16`). All scripts default to native 32-bit floating-point math (`batch=8` for inference, `batch=2` for training) so the pipeline runs reliably within a $4\text{ GB}$ VRAM ceiling on any GPU.
-> * **Have an RTX 20/30/40-Series GPU or $\ge 8\text{ GB}$ VRAM?** You can safely increase `--batch 16` (or `32`) in `run_pipeline.py` and set `half=True` / `amp=True` inside `src/01_setup_and_cache.py` and `src/05_sample_and_finetune.py` for ~2x faster Tensor Core execution.
+> * **Have an RTX 20/30/40-Series GPU or $\ge 8\text{ GB}$ VRAM?** You can safely increase `--batch 16` (or `32`) in `run_pipeline.py` and set `half=True` / `amp=True` inside `src/01_setup_and_cache.py` and `src/05_sample_and_finetune.py` for $\approx 2\times$ faster Tensor Core execution.
 
 ---
 
-## 5. Core Architecture 
+## 5. Core Architecture & Scientific Principles (Step-by-Step)
 
-Why does this pipeline work from a single camera when 3D depth ($Z$) is normally invisible in 2D video? Below is every mathematical principle used across the 4 passes.
+Why does this pipeline work from a single camera when 3D depth ($Z$) is normally invisible in 2D video? Below is every mathematical principle and engineering fix used across the 4 passes.
 
 ### Pass 0: 4-Corner Wall Target & Planar Homography (`01_setup_and_cache.py`)
 * **The Problem:** The camera views the practice wall at an angle, making a rectangular target zone look like a skewed trapezoid in pixel space.
 * **The Principle — Planar Homography** *[projective transformation matrix]*:
   When you click 4 corners on the wall in Frame 0 (Top-Left, Top-Right, Bottom-Right, Bottom-Left), `cv2.getPerspectiveTransform` solves a $3 \times 3$ transformation matrix $H_{\text{wall}}$ that maps any skewed pixel coordinate $(u, v)$ on the wall directly onto a flat $[0, 1] \times [0, 1]$ unit square:
   $$\begin{bmatrix} x' \\ y' \\ w' \end{bmatrix} = H_{\text{wall}} \begin{bmatrix} u \\ v \\ 1 \end{bmatrix}, \quad u_{\text{norm}} = \frac{x'}{w'}, \quad v_{\text{norm}} = \frac{y'}{w'}$$
-* **Why We Don't Train a Neural Network to Detect the Wall:** In a static-camera clip, clicking 4 corners once takes 3 seconds and gives zero-jitter sub-pixel accuracy, whereas a bounding-box detector cannot capture 3D perspective tilt.
+* **Why We Don't Train a Neural Network to Detect the Wall:** In a static-camera clip, clicking 4 corners once takes $3\text{ seconds}$ and gives zero-jitter sub-pixel accuracy, whereas a bounding-box detector cannot capture 3D perspective tilt.
 
 ---
 
@@ -133,64 +138,80 @@ Why does this pipeline work from a single camera when 3D depth ($Z$) is normally
 * **The Problem:** In a $1920 \times 1080$ video frame, a tennis ball near the player is $\approx 24\text{ px}$ wide and shrinks to $\approx 10\text{ px}$ at the wall. Standard YOLO models resize images to $640 \times 640$ with **Letterboxing** *[black padding bars]*, shrinking the ball to $\approx 6\text{--}8\text{ px}$ where convolutional layers lose it completely.
 * **The Principle — Aspect-Ratio Stretched High-Res Inference** (`imgsz=1024, rect=False`):
   Stretching the $1920 \times 1080$ frame into a full $1024 \times 1024$ square preserves vertical resolution ($\approx 95\%$ of $1080\text{p}$) without wasting a third of the tensor on black letterbox bars.
-* **Cache-First Design:** GPU inference takes $\approx 90\text{ seconds}$ per clip, while tracking and math take $< 3\text{ seconds}$. Saving all raw bounding boxes and 17 pose keypoints to `cache/{clip}_detections.json` means you never have to wait for the GPU again while tuning downstream physics or overlays.
+* **Cache-First Design:** GPU inference takes $\approx 90\text{--}330\text{ seconds}$ per clip depending on length, while tracking and math take $< 15\text{ seconds}$. Saving all raw bounding boxes and 17 pose keypoints to `cache/{clip}_detections.json` means you never have to wait for the GPU again while tuning downstream physics or overlays.
 
 ---
 
-### Pass 2A: Static Suppression, Kalman Tracking & 1D Depth Signal (`02_track_and_detect_events.py`)
+### Pass 2A: Static Suppression, Kalman Tracking & Ballistic Event Detection (`02_track_and_detect_events.py`)
 
-#### 1. Pre-Tracking Static Scenery Filter, Physical Size Gate & Shoe Masking
-* **Static Bucket Suppression:** Pale marks on the wall or court background often look like tennis balls to a neural network. Before tracking starts, the script divides the frame into $8 \times 8\text{ px}$ spatial buckets[cite: 7, 9]. Any bucket holding detections for $\ge 0.8\text{ seconds}$ is flagged as static scenery and deleted[cite: 7, 9].
-* **Physical Size Gate & Ankle/Shoe Masking:** In $1080\text{p}$ footage, a tennis ball cannot exceed $45\text{ px}$ in minor-axis diameter[cite: 7, 9]. Dropping oversize boxes ($\min(w, h) > 45\text{ px}$) and masking out low-confidence detections within $38\text{ px}$ of the player's ankles (`kp 15, 16`) eliminates false positives on white tennis shoes and racket heads[cite: 7].
+#### 1. Pre-Tracking Static Scenery Filter, Physical Size Gate & Body/Skirt Masking
+* **Static Bucket Suppression:** Pale marks on the wall or court background often look like tennis balls to a neural network. Before tracking starts, the script divides the frame into $8 \times 8\text{ px}$ spatial buckets. Any bucket holding detections for $\ge 0.8\text{ seconds}$ is flagged as static scenery and deleted.
+* **Physical Size Gate & Lower-Body/Skirt Masking:** In $1080\text{p}$ footage, a tennis ball cannot exceed $45\text{ px}$ in minor-axis diameter. Dropping oversize boxes ($\min(w, h) > 45\text{ px}$) and masking out low-confidence detections within $40\text{ px}$ of the player's ankles/shoes (`kp 15, 16`), knees (`kp 13, 14`), and white skirt/hips (`kp 11, 12`) eliminates false positives on clothing and shoes.
+* **Preserving Racket-Overlap Detections:** All ball candidates inside or behind the `tennis-racket` bounding box are explicitly retained so contact frames and wall bounces viewed through the player's raised waiting racket strings are never lost.
 
-#### 2. 4-Rule Asymmetric Kalman Filter with Gravity Bias
-A **Kalman Filter** *[linear quadratic state estimation]* maintains a 4D state vector $\mathbf{x}_k = [c_x, c_y, v_x, v_y]^T$ (position and velocity) and predicts where the ball should appear in the next frame, governed by four domain rules:
-1. **Nearest-to-Prediction Association:** Associates candidate detections by shortest Euclidean distance to the predicted position rather than highest detector confidence.
-2. **Asymmetric Confidence Hysteresis** *[dual-threshold state locking]*: Starting a new track requires a high-confidence detection ($\text{conf} \ge 0.50$). Continuing an already-locked track accepts faint, motion-blurred detections down to $\text{conf} \ge 0.12$.
-3. **Gravity-Biased Coasting:** If the ball disappears in motion blur during racket contact, the filter coasts on its prediction for up to $8\text{ frames}$ while applying a downward gravitational acceleration prior ($+g_y$).
-4. **Frame-Bounds Termination:** If a coasting prediction exits the $1920 \times 1080$ frame boundaries, the track resets immediately.
+#### 2. Asymmetric Kalman Filter with Gravity Bias & Rebound Re-Acquisition
+A **Kalman Filter** *[linear quadratic state estimation]* maintains a 4D state vector $\mathbf{x}_k = [c_x, c_y, v_x, v_y]^T$ (position and velocity) and predicts where the ball should appear in the next frame, governed by five domain rules:
+1. **Nearest-to-Prediction Association:** Associates candidate detections by shortest Euclidean distance to the predicted position within a tight spatial gate ($82 + 18 \times \text{coasted\_frames}\text{ px}$) rather than highest detector confidence.
+2. **Asymmetric Confidence Hysteresis** *[dual-threshold state locking]*: Starting a new track requires a confident detection ($\text{conf} \ge 0.34$) inside the active rally corridor ($[0.12W, 0.86W]$). Continuing an already-locked track accepts faint, motion-blurred detections down to $\text{conf} \ge 0.12$.
+3. **Gravity-Biased Coasting:** If the ball disappears in motion blur, the filter coasts on its prediction for up to $0.18\text{ s}$ while applying a downward gravitational acceleration prior ($+g_y$).
+4. **Rebound Recovery Gate:** When the racket strikes a dropping ball upward, instantaneous velocity reversal causes a linear downward prediction to overshoot toward the floor. Whenever the tracker coasts for $\ge 1\text{ frame}$ and misses the primary gate, a $240\text{ px}$ **Rebound Recovery Gate** immediately re-acquires the upward-launching ball and resets the state velocity vector $(\hat{v}_x, \hat{v}_y)$ along the post-impact trajectory.
+5. **Frame-Bounds Termination:** If a coasting prediction exits the $1920 \times 1080$ frame boundaries, the track resets immediately.
 
-#### 3. 3D-Aware Multi-Frame Contact & Takeback Stroke Classifier
-* **Why Single-Frame Midlines Fail on Diagonal Cameras:** When filmed from a diagonal angle behind the baseline, an out-in-front backhand contact point can project horizontally to the right of the player's 2D hip/torso midline.
-* **4-Cue Kinematic Fusion:** Combines (1) the ball's contact offset (`45%`), (2) the hitting wrist and dominant-shoulder vector across the `[-4, +2]` contact window (`30%`, including two-handed backhand wrist coupling), (3) the `tennis-racket` bounding box offset (`15%`), and (4) the `[-10, -2]` pre-contact **Takeback Coiling Window** (`10%`, tracking the wrist and elbow coiling across the chest) for accurate Forehand/Backhand classification[cite: 8].
+#### 3. Blur-Compensated Minor-Axis Ball Sizing
+* **The Problem:** During fast flight, shutter **Motion Blur** *[exposure streak along motion]* stretches the ball into an elongated pill shape along its velocity vector, artificially inflating its bounding-box width or height.
+* **The Principle:** Whenever ball speed exceeds $8\text{ px/frame}$, the script uses $\min(w, h)$ (the minor axis perpendicular to motion, which is unaffected by directional blur) as the true apparent pixel diameter $d$.
 
-#### 4. Spatial Outlier Despiking & Zero-Phase Savitzky-Golay Smoothing
-* **Outlier Despiker:** Rejects isolated $1\text{--}2\text{ frame}$ spatial teleport spikes ($> 95\text{ px}$ jump from neighboring frames) caused by court glints[cite: 7].
-* **Savitzky-Golay Smoothing:** Bridges tiny $1\text{--}4\text{ frame}$ coasting gaps via linear interpolation and runs a bidirectional **Savitzky-Golay Filter** *[local polynomial least-squares smoothing]* (`window_length=7, polyorder=2`) over $(c_x, c_y, d)$ to remove bounding-box jitter while preserving sharp turnaround peaks[cite: 7, 9].
+#### 4. Dead-End Coast Pruning, Outlier Despiking & Savitzky-Golay Smoothing
+* **Dead-End Coast Pruner:** If a coasting run terminates in an untracked gap, a $> 75\text{ px}$ rebound jump, or coasts downward while the next real detection is upward, those blind extrapolation frames are pruned. This eliminates artificial downward yellow spikes into the court floor right after racket impact.
+* **Multi-Frame Outlier Despiker:** Scans $1\text{--}4\text{ frame}$ windows and removes isolated spatial excursions ($> 85\text{ px}$ and $> 1.45\times$ neighbor span away from the surrounding trajectory chord).
+* **Zero-Phase Savitzky-Golay Smoothing:** Bridges tiny $1\text{--}4\text{ frame}$ dropouts via linear interpolation and runs a bidirectional **Savitzky-Golay Filter** *[local polynomial least-squares smoothing]* (`window_length=7, polyorder=2`) over contiguous jump-free segments ($\le 95\text{ px}$ step) without erasing short wall-apex turnarounds.
 
-#### 5. 1D Depth-Proximity Wave, Ground-Bounce Snapping & Autocorrelation
+#### 5. 1D Depth-Proximity Wave, Wall-First Backward Ballistic Tracer & Gap Recovery
 * **Combining Two Monocular Depth Cues:** Because the camera sits behind and slightly beside the player:
-  * **Near the Player:** The ball is **low in the image** (large vertical pixel coordinate $c_y$) and **physically close to the lens** (large pixel diameter $d$)[cite: 9].
-  * **At the Wall:** The ball is **high in the image** (small $c_y$) and **far from the lens** (small $d$)[cite: 9].
-* **Z-Score Fusion:** Standardizing both signals into dimensionless **Z-Scores** *[zero-mean unit-variance normalization]* and adding them together yields a clean 1D Depth-Proximity wave $P(t)$[cite: 7, 9]:
+  * **Near the Player:** The ball is **low in the image** (large vertical pixel coordinate $c_y$) and **physically close to the lens** (large pixel diameter $d$).
+  * **At the Wall:** The ball is **high in the image** (small $c_y$) and **far from the lens** (small $d$).
+* **Z-Score Fusion & Autocorrelation Rally Period:** Standardizing both signals into dimensionless **Z-Scores** *[zero-mean unit-variance normalization]* yields the 1D Depth-Proximity wave $P(t)$:
   $$z_y(t) = \frac{c_y(t) - \mu_y}{\sigma_y}, \quad z_d(t) = \frac{d(t) - \mu_d}{\sigma_d}, \quad P(t) = z_y(t) + z_d(t)$$
-* **Ground-Bounce $\rightarrow$ True Racket-Contact Snapping (`snap_bounce_to_racket_contact`):** In wall practice, the ball hits the court floor (reaching maximum $c_y$) $\approx 0.25\text{--}0.45\text{ s}$ *before* rising to waist height where the racket strikes it[cite: 7]. Scanning forward from each $P(t)$ peak locks `stroke_frame` onto the exact frame where the ball comes closest to the player's wrists (`kp 9, 10`) or `tennis-racket` box and launches upward toward the wall, while rejecting phantom mid-air/fence peaks outside physical reach ($> 1.85\times$ spine length)[cite: 7].
-* **Dynamic Rally Period via Autocorrelation:** Rather than hardcoding how fast a player rallies, the script computes the normalized **Autocorrelation** *[signal cross-correlated with itself]* of $P(t)$[cite: 7, 9]. The first prominent peak between $0.65\text{ s}$ and $3.0\text{ s}$ gives the clip's natural rally period $T_{\text{rally}}$ and enforces a $\ge 0.92\text{ s}$ physical refractory gap between strokes[cite: 7].
+  Computing the normalized **Autocorrelation** *[signal cross-correlated with itself]* of $P(t)$ between $0.65\text{ s}$ and $3.0\text{ s}$ extracts the clip's natural rally period $T_{\text{rally}}$ (e.g., $1.58\text{ s}$).
+* **Physics-Verified Wall Impact Troughs (`validated_wall_impacts`):**
+  * Why not search forward from the court-floor bounce? In wall practice, the ball hits the court floor ($\approx 0.5\text{ s}$ before the swing), rises to chest height in front of the player, and drops slightly onto the strings. Searching forward from the floor bounce can get trapped at the floor bounce or mistake the top of the bounce arc in front of the player for a wall impact.
+  * Instead, Pass 2A first validates **True Wall Impacts (`w_idx`)** by snapping each trough to its exact unsmoothed geometric apex (`argmin(raw_cy)` in $[-6, +6]$ frames), verifying it lies inside the wall target zone, and requiring the ball to subsequently fall back down toward the court by $\ge 65\text{ px}$ within the next $0.75\text{ s}$.
+* **Backward Ballistic Launch Tracer (`trace_wall_impact_back_to_racket_stroke`):**
+  * From each validated wall impact `w_idx`, the script traces **backward** over $[-0.76\text{ s}, -0.24\text{ s}]$ (wide enough to capture high lobs while skipping post-impact follow-through frames near the head).
+  * It locks `stroke_frame` (`s_idx`) onto the exact frame in the player's waist/chest strike zone (`by >= top_sh_y + 0.05 * spine_len`) where the ball is closest to the hitting wrists (`kp 9, 10`) or `tennis-racket` box and launches upward toward the wall.
+* **Gap-Aware Occlusion Recovery (`recover_missed_rallies_in_gaps`):**
+  * If consecutive validated rallies are separated by $> 1.52 \times T_{\text{rally}}$, an intermediate stroke occurred whose wall bounce was partially occluded behind the player's head or raised waiting racket. The recovery pass scans inside that gap for a waist/chest wrist-racket contact followed by an upper-wall trajectory apex ($\ge 50\text{ px}$ rise), ensuring zero missed strokes.
 
 #### 6. 3-Point Parabolic Sub-Frame Timing & Active Audio-Visual Fusion
-* **Sub-Frame Parabolic Fit:** Even at $60\text{ FPS}$, the ball travels $\approx 25\text{ cm}$ between frames. Fitting a parabola through the 3 samples $(s_{-1}, s_0, s_{+1})$ around each peak locates the exact sub-frame turnaround timestamp $t^*$:
+* **Sub-Frame Parabolic Fit:** Even at $60\text{ FPS}$, the ball travels $\approx 25\text{ cm}$ between frames. Fitting a parabola through the 3 samples $(s_{-1}, s_0, s_{+1})$ around each peak/trough locates the exact sub-frame turnaround timestamp $t^*$:
   $$t^* = k + \frac{s_{k-1} - s_{k+1}}{2(s_{k-1} - 2s_k + s_{k+1})}$$
 * **Active Audio-Visual Fusion:** `librosa` scans the audio stream (`hop_length=256`, $\approx 11.6\text{ ms}$ resolution) for acoustic onset spikes (racket string hits and wall thuds). If an acoustic transient occurs within $\pm 2.5\text{ frames}$ of $t^*$, the timestamp snaps toward the audio spike ($55\%$ audio + $45\%$ visual); if the video has no audio, it falls back seamlessly to `[VIS-ONLY]`.
 
 ---
 
-### Pass 2B: Camera Calibration, 3D Speed & Biomechanics (`03_calibrate_and_analyze.py`)
+### Pass 2B: Drift-Decoupled Calibration, Dynamic Player Depth & Biomechanics (`03_calibrate_and_analyze.py`)
 
-#### 1. Monocular Focal Length Solver ($f$)
-* **Pinhole Camera Law** *[pinhole projection formula]*: An object of real-world diameter $D_{\text{ball}} = 0.067\text{ m}$ ($6.7\text{ cm}$ standard tennis ball) at depth $Z$ projects to pixel size $d = \frac{D_{\text{ball}} \cdot f}{Z}$, where $f$ is the camera's focal length in pixels.
-* Given the measured player-to-wall distance $\Delta Z_{\text{wall}} = Z_{\text{wall}} - Z_{\text{racket}}$ (e.g., $6.5\text{ m}$) and the clip-wide **median** ball pixel diameters at racket contact ($d_{\text{racket}}$) and wall impact ($d_{\text{wall}}$), we solve directly for $f$:
-  $$D_{\text{ball}} \cdot f \left(\frac{1}{d_{\text{wall}}} - \frac{1}{d_{\text{racket}}}\right) = \Delta Z_{\text{wall}} \implies f = \frac{\Delta Z_{\text{wall}}}{D_{\text{ball}} \left(\frac{1}{d_{\text{wall}}} - \frac{1}{d_{\text{racket}}}\right)}$$
-* **Why Medians Matter:** Single-frame ball diameter is too noisy to differentiate frame-by-frame, but taking the median across all rally contacts cancels out bounding-box noise and pins down $f$, $Z_{\text{racket}}$, and $Z_{\text{wall}}$.
+#### 1. Zero-New-Model Dynamic Player Depth ($\alpha_i$) & Drift-Decoupled Focal Length ($f$)
+* **The Moving-Player Problem ($\Delta D / D$ Error):** While the camera and practice wall are stationary ($Z_{\text{wall}} = \text{const}$), a tennis player constantly steps inside or behind the baseline across a rally. Assuming a fixed player-to-wall distance $\Delta Z_{\text{wall}}$ introduces up to $\pm 20\%$ speed error on individual strokes and biases the median ball size if the player systematically drifts back.
+* **3-Cue Geometric Depth Fusion (Zero Extra GPU Memory):** For each stroke $i$, the script scans a $[-6, +2]$ frame window around `stroke_frame` and fuses three monocular depth proxies from the cached detections to compute the player's relative depth scale $\alpha_i = Z_{\text{racket}, i} / Z_{\text{racket, ref}}$:
+  1. **Tilt-Compensated Ground-Plane Ankle Raycasting ($55\%$ weight):** Projects the player's planted ankle (`kp 15, 16`) perpendicular to the bottom edge of the 4-corner wall quad ($\text{BL} \rightarrow \text{BR}$), canceling diagonal camera tilt as the player runs laterally between corners.
+  2. **Rotation-Invariant Torso Spine Scaling ($30\%$ weight):** Measures the 70th-percentile 2D vertical spine length ($\|\text{Mid}_{\text{shoulder}} - \text{Mid}_{\text{hip}}\|$), which is invariant to horizontal unit-turn rotation and scales as $1 / Z_{\text{player}, i}$.
+  3. **Contact Ball Diameter Ratio ($15\%$ weight):** Incorporates the local ball pixel diameter ratio $d_{\text{ref}} / d_{\text{stroke}, i}$.
+* **Drift-Decoupled Pinhole Calibration:** Before solving for camera focal length $f$, each stroke's ball diameter is co-normalized to the reference baseline stance ($d_{\text{norm}, i} = d_{\text{stroke}, i} \cdot \alpha_i$, since $d_i \cdot Z_i = D_{\text{ball}} \cdot f = \text{const}$):
+  $$f = \frac{\Delta Z_{\text{baseline}}}{D_{\text{ball}} \left(\frac{1}{d_{\text{wall, med}}} - \frac{1}{d_{\text{norm, med}}}\right)}, \quad Z_{\text{racket, ref}} = \frac{D_{\text{ball}} \cdot f}{d_{\text{norm, med}}}, \quad Z_{\text{wall}} = \frac{D_{\text{ball}} \cdot f}{d_{\text{wall, med}}}$$
 
-#### 2. Outbound 3D Shot Speed (Without Depth Differentiation)
-* Instead of estimating noisy depth frame-by-frame, we know the ball traveled exactly $\Delta Z = \Delta Z_{\text{wall}}$ in depth between the stroke timestamp $t_{\text{stroke}}^*$ and wall impact timestamp $t_{\text{impact}}^*$.
-* Back-projecting the image-plane displacements $(\Delta X, \Delta Y)$ at the calibrated depths gives the total 3D flight distance and outbound shot speed in $\text{km/h}$:
-  $$\Delta X = \frac{(u_{\text{wall}} - c_x) Z_{\text{wall}} - (u_{\text{racket}} - c_x) Z_{\text{racket}}}{f}, \quad \Delta Y = \frac{(v_{\text{wall}} - c_y) Z_{\text{wall}} - (v_{\text{racket}} - c_y) Z_{\text{racket}}}{f}$$
-  $$v_{\text{outbound}} = \frac{\sqrt{(\Delta X)^2 + (\Delta Y)^2 + (\Delta Z_{\text{wall}})^2}}{t_{\text{impact}}^* - t_{\text{stroke}}^*} \times 3.6\text{ (km/h)}$$
+#### 2. Per-Stroke Dynamic 3D Outbound Speed
+* Using the stationary wall depth $Z_{\text{wall}}$ and the player's per-stroke depth $Z_{\text{racket}, i} = \alpha_i \cdot Z_{\text{racket, ref}}$, the exact per-shot depth travel distance $\Delta Z_i = Z_{\text{wall}} - Z_{\text{racket}, i}$ and 3D velocity vector are solved dynamically for every stroke:
+  $$\Delta X_i = \frac{(u_{\text{wall}} - c_x) Z_{\text{wall}} - (u_{\text{racket}} - c_x) Z_{\text{racket}, i}}{f}, \quad \Delta Y_i = \frac{(v_{\text{wall}} - c_y) Z_{\text{wall}} - (v_{\text{racket}} - c_y) Z_{\text{racket}, i}}{f}$$
+  $$v_{\text{outbound}, i} = \frac{\sqrt{(\Delta X_i)^2 + (\Delta Y_i)^2 + (\Delta Z_i)^2}}{t_{\text{impact}}^* - t_{\text{stroke}}^*} \times 3.6\text{ (km/h)}$$
 
-#### 3. 3D-Aware Torso-Spine & Hitting-Wrist Stroke Classifier
-* Combines **Shoulders (`kp 5, 6`)**, **Hips (`kp 11, 12`)**, and the **Dominant Hitting Wrist (`kp 10` or `kp 9`)** with the ball's contact position (`ball_x`) relative to the torso centerline (`torso_center_x`).
-* Uses the `tennis-racket` bounding box as a tie-breaker when a shot is struck within $14\text{ px}$ of the body midline.
+#### 3. 4-Signature Biomechanical Stroke Classifier with Contact-Side Anchor (`classify_stroke_and_posture`)
+* **Why Simple Midlines Fail on Inside-Out Shots & Diagonal Cameras:** When a player steps around the ball to hit an inside-out Forehand near the body midline—or whips their follow-through across the chest—single-frame 2D hip/shoulder midlines can misclassify Forehands and Backhands.
+* **4 Physical Invariants Fused Across $[-12, +7]$ Frames:**
+  1. **Preparation & Contact Wrist/Elbow Side (`[-10, 0]` frames):** Tracks the dominant wrist (`kp 10`) and elbow (`kp 8`) relative to the torso spine centerline during takeback and contact (`prep_side_score`, blending the median with the 80th-percentile forehand extension and 20th-percentile backhand coil).
+  2. **Swing Follow-Through Velocity Vector (`[-10, 0]` $\rightarrow$ `[+2, +7]` frames):** A right-handed Forehand swings from **Right $\rightarrow$ Left** across the chest ($x_{\text{prep}} > x_{\text{follow}}$), whereas a Backhand uncoils from **Left $\rightarrow$ Right** ($x_{\text{prep}} < x_{\text{follow}}$).
+  3. **Hand Dominance & Two-Handed Backhand Coupling (`[-8, 0]` frames):** Compares dominant wrist (`kp 10`) vs. non-dominant wrist (`kp 9`) horizontal ordering and detects two-handed backhand wrist clamping (`wrist_gap < 0.36x` spine length on the non-dominant side).
+  4. **Contact-Side Anchor for Wide Groundstrokes:** Computes `contact_side_anchor = 0.55 * ball_rel + 0.45 * racket_score`. Whenever the ball and `tennis-racket` box at contact sit clearly outside the torso ($|\text{contact\_side\_anchor}| \ge 0.35\times$ spine length), the classifier anchors heavily on the contact ball ($40\%$), racket ($25\%$), preparation wrist ($20\%$), and hand ordering ($15\%$) so cross-body follow-throughs never flip wide Forehands into Backhands.
 
 #### 4. Pre-Contact Knee Flexion & Spine-Normalized Spacing (Coach Cues)
 * **Peak Knee Load ($220\text{ ms}$ Window):** Players bend their knees deepest *before* racket contact and push upward as they hit. The script scans the $220\text{ ms}$ window prior to `stroke_frame`, computes the interior 2D vector angle across the **Hip–Knee–Ankle** joints using the dot-product law $\theta = \arccos\left(\frac{\vec{u} \cdot \vec{v}}{\|\vec{u}\|\|\vec{v}\|}\right)$, and records the 15th-percentile minimum angle (`knee_angle_deg`).
@@ -204,13 +225,14 @@ A **Kalman Filter** *[linear quadratic state estimation]* maintains a 4D state v
 
 ### Pass 3: Smooth $1080\text{p}$ AR Rendering (`04_render_ar_video.py`)
 * **EMA Skeleton Filter:** Applies an **Exponential Moving Average** *[weighted blend with previous frame]* ($\alpha = 0.45$) to the 17 pose keypoints so the green skeletal overlay glides smoothly without $60\text{ FPS}$ detector vibration.
-* **Hardware H.264 Encoding (`CAP_MSMF` + `avc1`):** Uses Windows Media Foundation hardware encoding to write smooth $60\text{ FPS}$ H.264 `.mp4` streams at $\approx 50\text{ FPS}$.
+* **3D Wall Target Grid, 2D Homography Mini-Map & Live Speed Chart:** Draws the perspective target grid on the wall (flashing green for $0.25\text{ s}$ on impact), pins color-coded landing markers (**Cyan = Forehand**, **Orange = Backhand**), projects normalized $(u, v)$ landing coordinates onto the top-right 2D mini-map, and builds a live bottom-right shot speed bar chart.
+* **Hardware H.264 Encoding (`avc1`):** Encodes smooth $60\text{ FPS}$ H.264 `.mp4` streams for stutter-free playback across all media players and browsers.
 
 ---
 
 ## 6. How to Run the Pipeline (Command-Line Guide)
 
-Make sure your Conda environment is active (`conda activate stride`) and you are in `D:\stride-tennis`.
+Make sure your Conda environment is active (`conda activate stride`) and you are in `D:\Pro\stride-tennis`.
 
 ### Option A: One-Command Master Pipeline (`run_pipeline.py`)
 
@@ -220,22 +242,25 @@ python run_pipeline.py --video data/raw_videos/sample.mp4 --wall-dist 6.5 --det-
 ```
 * **What happens on Pass 0:** A window pops up showing Frame 0. Click the **4 corners of your wall target zone** in clockwise order (**1: Top-Left**, **2: Top-Right**, **3: Bottom-Right**, **4: Bottom-Left**), then press **`Enter`** or **`Space`** (press **`r`** to reset if you misclick).
 
-**2. Fast Re-Run Using Cached Detections (Skips 90s GPU Pass):**
-Once `cache/sample_detections.json` exists, running the exact same command skips GPU inference automatically and finishes in $\approx 28\text{ seconds}$.
-
-**3. Instant Math & Biomechanics Tuning (Skips Video Rendering — Takes $< 4\text{ seconds}$):**
+**2. Fast Re-Run Using Cached Detections (Skips GPU Pass):**
+Once `cache/{clip}_detections.json` exists, running the exact same command skips GPU inference automatically and finishes in $\approx 25\text{--}35\text{ seconds}$:
 ```powershell
-python run_pipeline.py --video data/raw_videos/sample.mp4 --wall-dist 6.5 --skip-render
+python run_pipeline.py --video data/raw_videos/sample2.mp4 --wall-dist 6.5 --det-weights models/stride_ball_racket_best.pt
+```
+
+**3. Instant Math & Biomechanics Tuning (Skips Video Rendering — Takes $< 5\text{ seconds}$):**
+```powershell
+python run_pipeline.py --video data/raw_videos/sample2.mp4 --wall-dist 6.5 --skip-render
 ```
 
 **4. Force Re-Selecting the 4 Wall Target Corners:**
 ```powershell
-python run_pipeline.py --video data/raw_videos/sample.mp4 --wall-dist 6.5 --reset-wall
+python run_pipeline.py --video data/raw_videos/sample2.mp4 --wall-dist 6.5 --reset-wall
 ```
 
 **5. Force Re-Running GPU Inference (e.g., After Fine-Tuning New Weights):**
 ```powershell
-python run_pipeline.py --video data/raw_videos/sample.mp4 --wall-dist 6.5 --det-weights models/stride_ball_racket_best.pt --rerun-cache
+python run_pipeline.py --video data/raw_videos/sample2.mp4 --wall-dist 6.5 --det-weights models/stride_ball_racket_best.pt --rerun-cache
 ```
 
 ### Option B: Running Individual Stage Scripts Manually
@@ -244,10 +269,10 @@ If you want to inspect or debug one pass at a time:
 # Pass 0 & Pass 1: Wall corner selection + batched GPU caching
 python src/01_setup_and_cache.py --video data/raw_videos/sample.mp4 --det-weights models/stride_ball_racket_best.pt
 
-# Pass 2A: Static suppression, Kalman tracking, proximity signal & diagnostic plot
+# Pass 2A: Static suppression, Kalman tracking, ballistic event detection & diagnostic plot
 python src/02_track_and_detect_events.py --video data/raw_videos/sample.mp4
 
-# Pass 2B: Camera calibration, 3D speed & biomechanical posture analysis
+# Pass 2B: Camera calibration, 3D speed & 4-signature biomechanical analysis
 python src/03_calibrate_and_analyze.py --video data/raw_videos/sample.mp4 --wall-dist 6.5 --handedness right
 
 # Pass 3: Render 1080p AR video & telemetry HUD
@@ -258,12 +283,12 @@ python src/04_render_ar_video.py --video data/raw_videos/sample.mp4
 
 ## 7. Custom Detector Fine-Tuning Guide (`05_sample_and_finetune.py`)
 
-Pretrained COCO weights (`yolo26s.pt`) often miss motion-blurred balls near racket impact or confuse white shoes with tennis balls. Fine-tuning on just $40\text{--}150$ frames sampled at $2\text{ FPS}$ boosts ball recall to $100\%$ (`0.960 mAP50`) and eliminates false positives.
+Pretrained COCO weights (`yolo26s.pt`) often miss motion-blurred balls near racket impact or confuse white shoes with tennis balls. Fine-tuning across frames sampled at $2\text{ FPS}$ for $45\text{ epochs}$ (`--batch 2`) achieves **$0.982\text{ mAP50}$ ($98.8\%$ precision, $95.8\%$ recall)** on `tennis-ball` and **$0.887\text{ mAP50}$ ($95.3\%$ precision)** on `tennis-racket`.
 
 ### Step 7.1: Sample Frames at 2 FPS & Auto-Label (`--mode sample`)
 Consecutive $60\text{ FPS}$ frames are nearly identical; sampling at $2\text{ FPS}$ captures distinct ball positions while pre-labeling boxes and dropping static wall marks automatically:
 ```powershell
-python src/05_sample_and_finetune.py --mode sample --videos data/raw_videos/sample.mp4
+python src/05_sample_and_finetune.py --mode sample --videos data/raw_videos/sample.mp4 data/raw_videos/sample2.mp4
 ```
 
 ### Step 7.2: Interactive OpenCV Label Review (`--mode review`)
@@ -284,12 +309,12 @@ python src/05_sample_and_finetune.py --mode review
 ### Step 7.3: Train at $1024 \times 1024$ Stretched Resolution (`--mode train`)
 Splits your reviewed dataset $80\%$ train / $20\%$ val and fine-tunes `yolo26s.pt` at $1024 \times 1024$ stretched (`rect=False`, `mosaic=0.0`, `amp=False` for GTX 1650 stability):
 ```powershell
-python src/05_sample_and_finetune.py --mode train --epochs 35 --batch 2
+python src/05_sample_and_finetune.py --mode train --epochs 45 --batch 2
 ```
-Once finished, copy the best checkpoint into `models/` (if Ultralytics nested the output path) and re-run the pipeline:
+Once finished, copy the best checkpoint into `models/` and re-run the pipeline:
 ```powershell
 Copy-Item "runs\detect\runs\stride_detect\yolo26s_1024_stretched\weights\best.pt" -Destination "models\stride_ball_racket_best.pt" -Force
-python run_pipeline.py --video data/raw_videos/sample.mp4 --wall-dist 6.5 --det-weights models/stride_ball_racket_best.pt --rerun-cache
+python run_pipeline.py --video data/raw_videos/sample2.mp4 --wall-dist 6.5 --det-weights models/stride_ball_racket_best.pt --rerun-cache
 ```
 
 ---
@@ -305,7 +330,7 @@ Every pipeline run produces four synchronized artifacts inside `outputs/` and `c
    * **Bottom-Right Live Speed Bar Chart:** Plots each shot's outbound speed in $\text{km/h}$ as bars build across the clip.
 2. **`outputs/{clip}_diagnostics.png`:** A 3-panel scientific verification chart:
    * *Panel 1:* Kalman-tracked vertical ball trajectory $c_y(t)$ (inverted so top $=$ near wall, bottom $=$ near racket).
-   * *Panel 2:* Smoothed 1D Depth-Proximity wave $P(t) = z_y + z_d$ with red markers on validated strokes and blue markers on validated wall impacts.
+   * *Panel 2:* Smoothed 1D Depth-Proximity wave $P(t) = z_y + z_d$ with red markers on validated racket strokes and blue markers on validated wall impacts.
    * *Panel 3:* Autocorrelation curve showing the dynamically detected rally period peak $T_{\text{rally}}$.
 3. **`outputs/{clip}_metrics.csv`:** Spreadsheet containing per-shot telemetry (`shot_number`, `stroke_time_sec`, `impact_time_sec`, `flight_time_sec`, `audio_verified`, `stroke_type`, `speed_kmh`, `wall_target_uv`, `inside_target_quad`, `unit_turn_ratio`, `rel_spacing_ratio`, `knee_angle_deg`, `posture_note`).
 4. **`cache/{clip}_analysis.json`:** Complete structured JSON output including camera focal length $f$, median ball sizes, racket/wall metric depths ($Z_{\text{racket}}, Z_{\text{wall}}$), and player crouch depth sanity-check metrics.
@@ -315,8 +340,8 @@ Every pipeline run produces four synchronized artifacts inside `outputs/` and `c
 ## 9. Troubleshooting & Common Questions
 
 * **Why did `[libopenh264] Unable to create encoder` appear in the terminal?**
-  * This is a harmless C++ message from OpenCV checking its bundled FFmpeg backend before switching to Windows Media Foundation (`CAP_MSMF`). As long as you see `[Pass 3] Initialized VideoWriter with codec: 'avc1'`, hardware H.264 encoding is active. To silence the probe message completely, ensure `cv2.CAP_MSMF` is listed first in `create_smooth_video_writer()` inside `src/04_render_ar_video.py`.
-* **Why does `Audio-Visual Fused Contacts` show `0/11 [VIS-ONLY]`?**
+  * This is a harmless C++ message from OpenCV checking its bundled FFmpeg backend before switching to Windows Media Foundation (`CAP_MSMF`). As long as you see `[Pass 3] Initialized VideoWriter with codec: 'avc1'`, hardware H.264 encoding is active.
+* **Why does `Audio-Visual Fused Contacts` show `0/N [VIS-ONLY]`?**
   * If your input `.mp4` has no audio stream (muted clip), `extract_audio_onsets()` safely catches the empty stream and falls back $100\%$ to 3-point parabolic visual sub-frame interpolation (`[VIS-ONLY]`) without crashing.
 * **How do I adjust the speed calibration if the player stood closer or farther from the wall?**
   * Outbound speed scales linearly with `--wall-dist`. Measure or estimate the distance in meters from the player's baseline to the wall (e.g., `--wall-dist 5.5` or `--wall-dist 7.5`) and run `python run_pipeline.py --video data/raw_videos/sample.mp4 --wall-dist 5.5`—it will recalculate all speeds in $< 1\text{ second}$ using your cached detections.

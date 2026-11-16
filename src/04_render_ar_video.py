@@ -440,9 +440,7 @@ def render_annotated_video(
     ema_pose_state = {"kpts": None}
 
     print("\n" + "=" * 70)
-    print(
-        f"PASS 3: RENDERING SMOOTH 1080P AR VIDEO ({target_w}x{target_h} @ {fps:.1f} FPS)"
-    )
+    print(f"PASS 3: RENDERING 1080P AR VIDEO ({target_w}x{target_h} @ {fps:.1f} FPS)")
     print("=" * 70)
 
     pbar = tqdm(total=total_frames, desc="Rendering AR Video", unit="frame")
@@ -481,7 +479,7 @@ def render_annotated_video(
             frame, f_det.get("players", []), scale, ema_pose_state, alpha=0.45
         )
 
-        # 3. Update & Draw Smoothed Ball Comet Trail
+        # 3. Update & Draw Ball Comet Trail
         if f_idx < len(ball_track) and ball_track[f_idx]["tracked"]:
             raw_cx = ball_track[f_idx].get("cx")
             raw_cy = ball_track[f_idx].get("cy")
@@ -553,7 +551,7 @@ def render_annotated_video(
     pbar.close()
     cap.release()
     writer.release()
-    print(f"\n[Done!] Smooth Annotated AR Video saved to: {out_mp4}")
+    print(f"\n[Done!] Annotated AR Video saved to: {out_mp4}")
 
 
 if __name__ == "__main__":
