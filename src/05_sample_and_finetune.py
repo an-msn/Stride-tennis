@@ -178,7 +178,7 @@ def sample_and_autolabel(video_paths, raw_out_dir, det_weights, sample_fps=2.0):
 
 def interactive_review_ui(raw_out_dir):
     """
-     Interactive OpenCV Label Reviewer & Motion-Blur Fixer.
+    Interactive OpenCV Label Reviewer & Motion-Blur Fixer.
     - Left-click & drag  : Draw 'tennis-ball' (Class 0 - Green)
     - Right-click & drag : Draw 'tennis-racket' (Class 1 - Orange)
     - 'd' key            : Delete last box on current frame
@@ -356,15 +356,19 @@ def build_split_and_train(
 ):
     """
     Step 4:
-    1. Split reviewed 2 FPS frames 80% train / 20% val.
-    2. Train YOLO26s at 1024x1024 stretched (rect=False) with brightness/exposure jitter.
-    3. Use native FP32 (amp=False) on GTX 1650 to prevent FP16 NaN gradient instability.
+    1. Clear any stale dataset split to prevent train/val data leakage.
+    2. Split reviewed 2 FPS frames 80% train / 20% val and stretch each image to 1024x1024
+       so training geometry matches Pass 1 stretched inference 1:1 (YOLO normalized labels stay valid).
+    3. Train YOLO26s at 1024x1024 with native FP32 (amp=False) for GTX 1650 stability.
     """
     img_files = sorted(glob.glob(os.path.join(raw_out_dir, "images", "*.jpg")))
     if len(img_files) < 4:
         raise RuntimeError(
             f"Need at least 4 labeled images in {raw_out_dir}/images to train."
         )
+
+    # Clear stale train/val splits to guarantee zero train/val leakage across runs
+    shutil.rmtree(dataset_dir, ignore_errors=True)
 
     for split in ("train", "val"):
         os.makedirs(os.path.join(dataset_dir, "images", split), exist_ok=True)
@@ -386,8 +390,16 @@ def build_split_and_train(
         else:
             val_n += 1
 
-        shutil.copy2(
-            img_path, os.path.join(dataset_dir, "images", split, f"{stem}.jpg")
+        # Stretch image to 1024x1024 to match Pass 1 inference geometry exactly
+        # Normalized YOLO [cx, cy, w, h] label coordinates remain invariant under resizing
+        img = cv2.imread(img_path)
+        if img is None:
+            raise RuntimeError(f"Failed to read sampled image: {img_path}")
+        stretched = cv2.resize(img, (1024, 1024), interpolation=cv2.INTER_LINEAR)
+        cv2.imwrite(
+            os.path.join(dataset_dir, "images", split, f"{stem}.jpg"),
+            stretched,
+            [int(cv2.IMWRITE_JPEG_QUALITY), 95],
         )
         if os.path.exists(lbl_path):
             shutil.copy2(
@@ -410,15 +422,15 @@ def build_split_and_train(
 
     print("\n" + "=" * 72)
     print(
-        f"STEP 4: FINE-TUNING YOLO26s AT 1024x1024 STRETCHED ({train_n} Train / {val_n} Val)"
+        f"STEP 4: FINE-TUNING YOLO26s ON 1024x1024 STRETCHED IMAGES ({train_n} Train / {val_n} Val)"
     )
     print("=" * 72)
 
     model = YOLO(base_weights)
-    results = model.train(
+    model.train(
         data=yaml_path,
         imgsz=1024,
-        rect=False,  # Stretch to 1024x1024 square rather than letterboxing (Step 4)
+        rect=False,
         epochs=epochs,
         batch=batch_size,  # Safe for 4GB VRAM GTX 1650 at 1024x1024
         amp=False,  # Native FP32 avoids GTX 1650 TU117 FP16 NaN gradient bugs
@@ -436,20 +448,41 @@ def build_split_and_train(
         device=0 if torch.cuda.is_available() else "cpu",
     )
 
-    best_pt = os.path.join(
-        "runs", "stride_detect", "yolo26s_1024_stretched", "weights", "best.pt"
-    )
+    # Resolve best.pt robustly (handles Ultralytics nesting runs/detect/runs/...)
+    trainer_best = getattr(getattr(model, "trainer", None), "best", None)
+    candidate_paths = [
+        str(trainer_best) if trainer_best is not None else "",
+        os.path.join(
+            "runs",
+            "detect",
+            "runs",
+            "stride_detect",
+            "yolo26s_1024_stretched",
+            "weights",
+            "best.pt",
+        ),
+        os.path.join(
+            "runs", "stride_detect", "yolo26s_1024_stretched", "weights", "best.pt"
+        ),
+    ]
+    best_pt = next((p for p in candidate_paths if p and os.path.exists(p)), None)
+
     target_pt = os.path.join("models", "stride_ball_racket_best.pt")
-    if os.path.exists(best_pt):
+    if best_pt:
         os.makedirs("models", exist_ok=True)
         shutil.copy2(best_pt, target_pt)
         print("\n" + "=" * 72)
-        print(f"[Success!] Fine-tuned weights copied to: {target_pt}")
+        print(f"[Success!] Fine-tuned weights copied from: {best_pt}")
+        print(f"           Saved to                      : {target_pt}")
         print("Run the full pipeline with your custom model using:")
         print(
-            f"  python run_pipeline.py --video data/raw_videos/sample.mp4 --det-weights {target_pt} --rerun-cache"
+            f"  python run_pipeline.py --video data/raw_videos/sample2.mp4 --det-weights {target_pt} --rerun-cache"
         )
         print("=" * 72)
+    else:
+        print(
+            "[Warning] Could not locate weights/best.pt automatically after training."
+        )
 
 
 if __name__ == "__main__":
@@ -487,7 +520,7 @@ if __name__ == "__main__":
         default="models/yolo26s.pt",
         help="Pretrained YOLO26 weights to initialize from",
     )
-    parser.add_argument("--epochs", type=int, default=35, help="Training epochs")
+    parser.add_argument("--epochs", type=int, default=45, help="Training epochs")
     parser.add_argument(
         "--batch",
         type=int,

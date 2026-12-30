@@ -30,6 +30,13 @@ def resolve_src_dir():
 
 
 def main():
+    CUSTOM_DET_WEIGHTS = "models/stride_ball_racket_best.pt"
+    default_det = (
+        CUSTOM_DET_WEIGHTS
+        if os.path.exists(CUSTOM_DET_WEIGHTS)
+        else "models/yolo26s.pt"
+    )
+
     parser = argparse.ArgumentParser(
         description="STRIDE Tennis CV: Unified End-to-End Monocular Pipeline Runner"
     )
@@ -42,8 +49,8 @@ def main():
     parser.add_argument(
         "--wall-dist",
         type=float,
-        default=6.5,
-        help="Measured player-to-wall distance in meters (default: 6.5)",
+        default=7.0,
+        help="Nominal baseline player-to-wall distance in meters (default: 7.0)",
     )
     parser.add_argument(
         "--handedness",
@@ -55,8 +62,8 @@ def main():
     parser.add_argument(
         "--det-weights",
         type=str,
-        default="models/yolo26s.pt",
-        help="Path to YOLO26 ball/racket detector weights",
+        default=default_det,
+        help=f"Path to YOLO26 ball/racket detector weights (default: {default_det})",
     )
     parser.add_argument(
         "--pose-weights",
@@ -180,7 +187,11 @@ def main():
     coasted_count = sum(1 for t in track_list if t["coasted"])
 
     paired_rallies, diag = stage02.analyze_proximity_and_events(
-        track_list, quad_payload["wall_corners_px"], fps, video_path=args.video
+        track_list,
+        quad_payload["wall_corners_px"],
+        fps,
+        video_path=args.video,
+        det_frames=det_payload["frames"],
     )
     stage02.save_diagnostic_plot(track_list, paired_rallies, diag, fps, out_plot_file)
 
@@ -202,7 +213,7 @@ def main():
     timings["Pass 2A (Tracking & Signal)"] = time.perf_counter() - t0
 
     # -------------------------------------------------------------------------
-    # PASS 2B: Camera Calibration, 3D Speed & Torso-Wrist Biomechanics
+    # PASS 2B: Camera Calibration, Dynamic Player Depth & Biomechanics
     # -------------------------------------------------------------------------
     t0 = time.perf_counter()
     calib, summary, shots = stage03.analyze_rallies(
@@ -231,6 +242,8 @@ def main():
             "audio_verified",
             "stroke_type",
             "speed_kmh",
+            "player_to_wall_dist_m",
+            "z_racket_stroke_m",
             "wall_target_uv",
             "inside_target_quad",
             "unit_turn_ratio",
@@ -264,9 +277,9 @@ def main():
     # -------------------------------------------------------------------------
     # MASTER PIPELINE REPORT
     # -------------------------------------------------------------------------
-    print("\n" + "=" * 96)
+    print("\n" + "=" * 106)
     print("STRIDE MASTER PIPELINE REPORT")
-    print("=" * 96)
+    print("=" * 106)
     print(
         f"Video Clip & Resolution        : {args.video} ({width}x{height} @ {fps:.1f} FPS, {total_frames} frames)"
     )
@@ -277,15 +290,19 @@ def main():
         f"Proximity y-d Correlation      : {diag['corr_y_diameter']:+.3f} | Autocorrelation Rally Period: {diag['rally_period_sec']:.2f}s"
     )
     print(
-        f"Calibrated Focal Length (f)    : {calib['focal_length_px']:.1f} px (Racket Z={calib['z_racket_m']:.2f}m -> Wall Z={calib['z_wall_m']:.2f}m)"
+        f"Calibrated Focal Length (f)    : {calib['focal_length_px']:.1f} px (Ref Z={calib['z_racket_m']:.2f}m -> Wall Z={calib['z_wall_m']:.2f}m)"
     )
+    if "dynamic_wall_dist_min_m" in calib and "dynamic_wall_dist_max_m" in calib:
+        print(
+            f"Dynamic Player-to-Wall Range   : {calib['dynamic_wall_dist_min_m']:.2f}m to {calib['dynamic_wall_dist_max_m']:.2f}m (Nominal Baseline = {calib['wall_distance_m']:.2f}m)"
+        )
     print(
         f"Validated Strokes              : {summary['total_strokes']} Total ({summary['forehand_count']} Forehands, {summary['backhand_count']} Backhands)"
     )
     print(
         f"Outbound Shot Speed            : Median = {summary['median_speed_kmh']:.1f} km/h | Max = {summary['max_speed_kmh']:.1f} km/h | Target Hit Rate = {summary['target_hit_rate_pct']:.1f}%"
     )
-    print("-" * 96)
+    print("-" * 106)
     for s in shots:
         knee_val = s.get("knee_angle_deg")
         knee_str = (
@@ -295,24 +312,25 @@ def main():
         spc_str = f"{spc_val:4.2f}x" if stage03.is_valid_num(spc_val) else " N/A "
         ut_val = s.get("unit_turn_ratio")
         ut_str = f"{ut_val:4.2f}" if stage03.is_valid_num(ut_val) else " N/A"
+        dz_val = s.get("player_to_wall_dist_m", calib["wall_distance_m"])
         uv_x, uv_y = s["wall_target_uv"]
         print(
             f"  #{s['shot_number']:02d} | {s['stroke_type']:8s} | {s['speed_kmh']:5.1f} km/h | "
-            f"Wall: ({uv_x:+.2f},{uv_y:+.2f}) | Knee: {knee_str} | Space: {spc_str} | Turn: {ut_str} | {s['posture_note']}"
+            f"Dist: {dz_val:4.2f}m | Wall: ({uv_x:+.2f},{uv_y:+.2f}) | Knee: {knee_str} | Space: {spc_str} | Turn: {ut_str} | {s['posture_note']}"
         )
-    print("-" * 96)
+    print("-" * 106)
     print("STAGE EXECUTION TIMINGS:")
     for stage_label, sec in timings.items():
         print(f"  - {stage_label:28s}: {sec:6.2f} s")
     print(f"  - {'Total Pipeline Time':28s}: {total_elapsed:6.2f} s")
-    print("-" * 96)
+    print("-" * 106)
     print("GENERATED ARTIFACTS:")
     print(f"  [1] Diagnostic Signal Plot   : {out_plot_file}")
     print(f"  [2] Shot Telemetry CSV       : {out_csv_file}")
     print(f"  [3] Full Analysis JSON       : {analysis_file}")
     if not args.skip_render:
         print(f"  [4] Annotated 1080p AR Video : {out_mp4_file}")
-    print("=" * 96)
+    print("=" * 106)
 
 
 if __name__ == "__main__":

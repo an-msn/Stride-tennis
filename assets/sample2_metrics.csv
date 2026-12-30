@@ -1,21 +1,21 @@
 shot_number,stroke_time_sec,impact_time_sec,flight_time_sec,audio_verified,stroke_type,speed_kmh,player_to_wall_dist_m,z_racket_stroke_m,wall_target_uv,inside_target_quad,unit_turn_ratio,rel_spacing_ratio,knee_angle_deg,posture_note
-1,1.976,2.4315,0.4555,False,Forehand,60.6,7.53,6.3,"[0.58, 0.155]",True,0.49,1.15,153.2,Good athletic spacing & base
-2,3.8726,4.2043,0.3317,False,Forehand,81.0,7.44,6.39,"[0.581, 0.342]",True,0.56,1.95,128.9,Reaching outside base (move feet)
-3,5.4383,5.9583,0.52,False,Forehand,49.1,7.04,6.79,"[0.585, 0.314]",True,0.5,2.05,121.7,Reaching outside base (move feet)
-4,6.9706,7.3315,0.3609,False,Forehand,75.7,7.54,6.29,"[0.624, 0.369]",True,0.53,1.86,129.7,Reaching outside base (move feet)
-5,8.5696,9.1279,0.5583,False,Forehand,48.3,7.39,6.44,"[0.628, 0.107]",True,0.56,1.66,122.5,Reaching outside base (move feet)
-6,10.1853,10.4845,0.2992,False,Forehand,92.1,7.55,6.29,"[0.684, -0.046]",False,0.64,1.95,152.2,Reaching outside base (move feet)
-7,11.4178,11.6706,0.2527,False,Forehand,107.1,7.39,6.44,"[0.373, 0.486]",True,0.6,0.75,165.1,Bend knees more in prep (stiff legs)
-8,12.5505,13.0819,0.5314,False,Backhand,47.6,6.93,6.91,"[0.422, 0.099]",True,0.21,1.43,142.2,Good athletic spacing & base
-9,13.9834,14.3549,0.3715,False,Backhand,71.3,7.31,6.52,"[0.479, 0.228]",True,0.36,1.42,151.3,Good athletic spacing & base
-10,15.6152,15.9495,0.3343,False,Backhand,78.2,7.23,6.61,"[0.489, 0.425]",True,0.03,1.57,136.5,Reaching outside base (move feet)
-11,17.2142,17.7029,0.4887,False,Backhand,50.7,6.72,7.12,"[0.352, 0.205]",True,0.53,1.31,118.6,Strong knee load & unit turn
-12,18.8798,19.0989,0.219,False,Backhand,115.0,7.17,6.66,"[0.242, 0.405]",True,0.58,0.71,130.8,Strong knee load & unit turn
-13,20.4156,20.8445,0.4289,False,Backhand,55.7,6.55,7.29,"[0.413, 0.437]",True,0.4,0.75,135.2,Strong knee load & unit turn
-14,21.9945,22.5442,0.5497,False,Backhand,42.7,6.48,7.35,"[0.419, 0.327]",True,0.4,1.39,136.7,Strong knee load & unit turn
-15,23.0439,23.5641,0.5203,False,Forehand,45.1,6.45,7.38,"[0.505, 0.092]",True,0.62,1.89,151.1,Reaching outside base (move feet)
-16,24.5263,24.8823,0.356,False,Backhand,66.4,6.45,7.38,"[0.538, 0.094]",True,0.37,1.65,153.1,Reaching outside base (move feet)
-17,26.2598,26.554,0.2942,False,Forehand,82.0,6.66,7.17,"[0.653, 0.151]",True,0.63,1.71,134.7,Reaching outside base (move feet)
-18,27.7576,28.1057,0.3481,False,Backhand,68.2,6.53,7.3,"[0.548, 0.11]",True,0.27,1.55,139.7,Good athletic spacing & base
-19,29.5898,30.0985,0.5087,False,Forehand,46.5,6.45,7.38,"[0.521, 0.065]",True,0.63,1.74,140.2,Reaching outside base (move feet)
-20,31.0389,31.4776,0.4387,False,Backhand,54.9,6.65,7.18,"[0.486, 0.379]",True,0.36,1.65,122.8,Reaching outside base (move feet)
+1,1.9571,2.4319,0.4748,False,Forehand,58.9,7.64,7.31,"[0.58, 0.154]",True,0.5,1.13,153.2,Good athletic spacing & base
+2,3.8726,4.2001,0.3275,False,Forehand,82.9,7.51,7.43,"[0.581, 0.341]",True,0.56,1.95,128.9,Reaching outside base (move feet)
+3,5.4383,5.9579,0.5197,False,Forehand,49.3,7.07,7.87,"[0.586, 0.314]",True,0.5,2.05,121.7,Reaching outside base (move feet)
+4,6.9726,7.3261,0.3535,False,Forehand,78.3,7.64,7.31,"[0.624, 0.369]",True,0.53,1.86,129.7,Reaching outside base (move feet)
+5,8.5696,9.1266,0.557,False,Forehand,49.0,7.48,7.46,"[0.628, 0.106]",True,0.56,1.67,122.5,Reaching outside base (move feet)
+6,10.1853,10.7849,0.5996,False,Forehand,46.6,7.64,7.31,"[0.6, 0.003]",True,0.64,1.73,152.2,Reaching outside base (move feet)
+7,11.4345,11.6706,0.2361,False,Forehand,115.0,7.48,7.47,"[0.373, 0.485]",True,0.6,0.75,165.1,Bend knees more in prep (stiff legs)
+8,12.5505,13.091,0.5406,False,Backhand,46.7,6.91,8.03,"[0.422, 0.099]",True,0.21,1.41,142.2,Good athletic spacing & base
+9,13.9829,14.3574,0.3745,False,Backhand,71.6,7.39,7.55,"[0.479, 0.228]",True,0.36,1.42,151.3,Good athletic spacing & base
+10,15.6152,15.9421,0.3269,False,Backhand,80.4,7.27,7.68,"[0.491, 0.426]",True,0.03,1.57,136.5,Reaching outside base (move feet)
+11,17.2142,17.7021,0.4879,False,Backhand,50.3,6.66,8.28,"[0.352, 0.205]",True,0.53,1.29,118.6,Strong knee load & unit turn
+12,18.8132,19.0978,0.2846,False,Backhand,90.2,7.11,7.84,"[0.242, 0.405]",True,0.56,1.48,130.8,Strong knee load & unit turn
+13,20.4289,20.8392,0.4103,False,Backhand,57.8,6.49,8.45,"[0.414, 0.437]",True,0.4,0.68,135.2,Strong knee load & unit turn
+14,22.0112,22.5154,0.5042,False,Backhand,46.1,6.41,8.54,"[0.419, 0.328]",True,0.4,1.34,136.7,Strong knee load & unit turn
+15,23.012,23.4072,0.3952,False,Forehand,59.4,6.43,8.51,"[0.52, 0.091]",True,0.57,1.94,150.4,Reaching outside base (move feet)
+16,24.5263,24.8847,0.3584,False,Backhand,65.6,6.41,8.54,"[0.539, 0.095]",True,0.37,1.65,153.1,Reaching outside base (move feet)
+17,26.2587,26.5527,0.294,False,Forehand,82.4,6.68,8.27,"[0.653, 0.152]",True,0.63,1.71,134.7,Reaching outside base (move feet)
+18,27.7576,28.108,0.3504,False,Backhand,67.4,6.49,8.45,"[0.549, 0.11]",True,0.27,1.55,139.7,Reaching outside base (move feet)
+19,29.5731,30.0941,0.5209,False,Forehand,45.5,6.44,8.5,"[0.521, 0.064]",True,0.58,1.8,140.0,Reaching outside base (move feet)
+20,31.0555,31.476,0.4205,False,Backhand,57.2,6.63,8.31,"[0.486, 0.381]",True,0.36,1.64,122.8,Reaching outside base (move feet)
