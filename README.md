@@ -129,7 +129,11 @@ Why does this pipeline work from a single camera when 3D depth ($Z$) is normally
 * **The Problem:** The camera views the practice wall at an angle, making a rectangular target zone look like a skewed trapezoid in pixel space.
 * **The Principle — Planar Homography** *[projective transformation matrix]*:
   When you click 4 corners on the wall in Frame 0 (Top-Left, Top-Right, Bottom-Right, Bottom-Left), `cv2.getPerspectiveTransform` solves a $3 \times 3$ transformation matrix $H_{\text{wall}}$ that maps any skewed pixel coordinate $(u, v)$ on the wall directly onto a flat $[0, 1] \times [0, 1]$ unit square:
-  $$\begin{bmatrix} x' \\ y' \\ w' \end{bmatrix} = H_{\text{wall}} \begin{bmatrix} u \\ v \\ 1 \end{bmatrix}, \quad u_{\text{norm}} = \frac{x'}{w'}, \quad v_{\text{norm}} = \frac{y'}{w'}$$
+
+$$
+\begin{bmatrix} x' \\ y' \\ w' \end{bmatrix} = H_{\text{wall}} \begin{bmatrix} u \\ v \\ 1 \end{bmatrix}, \quad u_{\text{norm}} = \frac{x'}{w'}, \quad v_{\text{norm}} = \frac{y'}{w'}
+$$
+
 * **Why We Don't Train a Neural Network to Detect the Wall:** In a static-camera clip, clicking 4 corners once takes $3\text{ seconds}$ and gives stable geometry from four manual clicks, whereas a bounding-box detector cannot capture 3D perspective tilt.
 
 ---
@@ -150,7 +154,7 @@ Why does this pipeline work from a single camera when 3D depth ($Z$) is normally
 
 #### 2. Asymmetric Kalman Filter with Gravity Bias & Rebound Re-Acquisition
 A **Kalman Filter** *[linear quadratic state estimation]* maintains a 4D state vector $\mathbf{x}_k = [c_x, c_y, v_x, v_y]^T$ (position and velocity) and predicts where the ball should appear in the next frame, governed by five domain rules:
-1. **Nearest-to-Prediction Association:** Associates candidate detections by shortest Euclidean distance to the predicted position within a tight spatial gate ($82 + 18 \times \text{coasted\_frames}\text{ px}$) rather than highest detector confidence.
+1. **Nearest-to-Prediction Association:** Associates candidate detections by shortest Euclidean distance to the predicted position within a tight spatial gate ($82 + 18 \times \text{coasted frames}\text{ px}$) rather than highest detector confidence.
 2. **Asymmetric Confidence Hysteresis** *[dual-threshold state locking]*: Starting a new track requires a confident detection ($\text{conf} \ge 0.34$) inside the active rally corridor ($[0.12W, 0.86W]$). Continuing an already-locked track accepts faint, motion-blurred detections down to $\text{conf} \ge 0.12$.
 3. **Gravity-Biased Coasting:** If the ball disappears in motion blur, the filter coasts on its prediction for up to $0.18\text{ s}$ while applying a downward gravitational acceleration prior ($+g_y$).
 4. **Rebound Recovery Gate:** When the racket strikes a dropping ball upward, instantaneous velocity reversal causes a linear downward prediction to overshoot toward the floor. Whenever the tracker coasts for $\ge 1\text{ frame}$ and misses the primary gate, a $240\text{ px}$ **Rebound Recovery Gate** immediately re-acquires the upward-launching ball and resets the state velocity vector $(\hat{v}_x, \hat{v}_y)$ along the post-impact trajectory.
@@ -170,7 +174,11 @@ A **Kalman Filter** *[linear quadratic state estimation]* maintains a 4D state v
   * **Near the Player:** The ball is **low in the image** (large vertical pixel coordinate $c_y$) and **physically close to the lens** (large pixel diameter $d$).
   * **At the Wall:** The ball is **high in the image** (small $c_y$) and **far from the lens** (small $d$).
 * **Z-Score Fusion & Autocorrelation Rally Period:** Standardizing both signals into dimensionless **Z-Scores** *[zero-mean unit-variance normalization]* yields the 1D Depth-Proximity wave $P(t)$:
-  $$z_y(t) = \frac{c_y(t) - \mu_y}{\sigma_y}, \quad z_d(t) = \frac{d(t) - \mu_d}{\sigma_d}, \quad P(t) = z_y(t) + z_d(t)$$
+
+$$
+z_y(t) = \frac{c_y(t) - \mu_y}{\sigma_y}, \quad z_d(t) = \frac{d(t) - \mu_d}{\sigma_d}, \quad P(t) = z_y(t) + z_d(t)
+$$
+
   Computing the normalized **Autocorrelation** *[signal cross-correlated with itself]* of $P(t)$ between $0.65\text{ s}$ and $3.0\text{ s}$ extracts the clip's natural rally period $T_{\text{rally}}$ (e.g., $1.57\text{ s}$).
 * **Physics-Verified Wall Impact Troughs (`validated_wall_impacts`):**
   * Why not search forward from the court-floor bounce? In wall practice, the ball hits the court floor ($\approx 0.5\text{ s}$ before the swing), rises to chest height in front of the player, and drops slightly onto the strings. Searching forward from the floor bounce can get trapped at the floor bounce or mistake the top of the bounce arc in front of the player for a wall impact.
@@ -183,7 +191,11 @@ A **Kalman Filter** *[linear quadratic state estimation]* maintains a 4D state v
 
 #### 6. 3-Point Parabolic Sub-Frame Timing & Active Audio-Visual Fusion
 * **Sub-Frame Parabolic Fit:** Even at $60\text{ FPS}$, the ball travels $\approx 25\text{ cm}$ between frames. Fitting a parabola through the 3 samples $(s_{-1}, s_0, s_{+1})$ around each peak/trough locates the exact sub-frame turnaround timestamp $t^*$:
-  $$t^* = k + \frac{s_{k-1} - s_{k+1}}{2(s_{k-1} - 2s_k + s_{k+1})}$$
+
+$$
+t^* = k + \frac{s_{k-1} - s_{k+1}}{2(s_{k-1} - 2s_k + s_{k+1})}
+$$
+
 * **Active Audio-Visual Fusion:** `librosa` scans the audio stream (`hop_length=256`, $\approx 11.6\text{ ms}$ resolution) for acoustic onset spikes (racket string hits and wall thuds). If an acoustic transient occurs within $\pm 2.5\text{ frames}$ of $t^*$, the timestamp snaps toward the audio spike ($55\%$ audio + $45\%$ visual); if the video has no audio, it falls back seamlessly to `[VIS-ONLY]`.
 
 ---
@@ -194,15 +206,24 @@ A **Kalman Filter** *[linear quadratic state estimation]* maintains a 4D state v
 * **The Moving-Player Problem ($\Delta D / D$ Error):** While the camera and practice wall are stationary ($Z_{\text{wall}} = \text{const}$), a tennis player constantly steps inside or behind the baseline across a rally. Assuming a fixed player-to-wall distance $\Delta Z_{\text{wall}}$ introduces up to $\pm 20\%$ speed error on individual strokes and biases the median ball size if the player systematically drifts back.
 * **3-Cue Geometric Depth Fusion (Zero Extra GPU Memory):** For each stroke $i$, the script scans a $[-6, +2]$ frame window around `stroke_frame` and fuses three monocular depth proxies from the cached detections to compute the player's relative depth scale $\alpha_i = Z_{\text{racket}, i} / Z_{\text{racket, ref}}$:
   1. **Tilt-Compensated Ground-Plane Ankle Raycasting ($55\%$ weight):** Projects the player's planted ankle (`kp 15, 16`) perpendicular to the bottom edge of the 4-corner wall quad ($\text{BL} \rightarrow \text{BR}$), canceling diagonal camera tilt as the player runs laterally between corners.
-  2. **Torso Spine Scaling ($30\%$ weight):** Measures the 70th-percentile 2D vertical spine length ($\|\text{Mid}_{\text{shoulder}} - \text{Mid}_{\text{hip}}\|$), which is less affected by sideways turns and scales roughly as $1 / Z_{\text{player}, i}$.
+  2. **Torso Spine Scaling ($30\%$ weight):** Measures the 70th-percentile 2D vertical spine length ($\lVert M_{\text{shoulder}} - M_{\text{hip}} \rVert$), which is less affected by sideways turns and scales roughly as $1 / Z_{\text{player}, i}$.
   3. **Contact Ball Diameter Ratio ($15\%$ weight):** Incorporates the local ball pixel diameter ratio $d_{\text{ref}} / d_{\text{stroke}, i}$.
 * **Drift-Decoupled Pinhole Calibration:** Before solving for camera focal length $f$, each stroke's ball diameter is co-normalized to the reference baseline stance ($d_{\text{norm}, i} = d_{\text{stroke}, i} \cdot \alpha_i$, since $d_i \cdot Z_i = D_{\text{ball}} \cdot f = \text{const}$):
-  $$f = \frac{\Delta Z_{\text{baseline}}}{D_{\text{ball}} \left(\frac{1}{d_{\text{wall, med}}} - \frac{1}{d_{\text{norm, med}}}\right)}, \quad Z_{\text{racket, ref}} = \frac{D_{\text{ball}} \cdot f}{d_{\text{norm, med}}}, \quad Z_{\text{wall}} = \frac{D_{\text{ball}} \cdot f}{d_{\text{wall, med}}}$$
+
+$$
+f = \frac{\Delta Z_{\text{baseline}}}{D_{\text{ball}} \left(\frac{1}{d_{\text{wall, med}}} - \frac{1}{d_{\text{norm, med}}}\right)}, \quad Z_{\text{racket, ref}} = \frac{D_{\text{ball}} \cdot f}{d_{\text{norm, med}}}, \quad Z_{\text{wall}} = \frac{D_{\text{ball}} \cdot f}{d_{\text{wall, med}}}
+$$
 
 #### 2. Per-Stroke Dynamic Estimated 3D Outbound Speed
 * Using the stationary wall depth $Z_{\text{wall}}$ and the player's per-stroke depth $Z_{\text{racket}, i} = \alpha_i \cdot Z_{\text{racket, ref}}$, the per-shot depth travel distance $\Delta Z_i = Z_{\text{wall}} - Z_{\text{racket}, i}$ and estimated 3D velocity vector are solved dynamically for every stroke (clipped to $16\text{--}115\text{ km/h}$):
-  $$\Delta X_i = \frac{(u_{\text{wall}} - c_x) Z_{\text{wall}} - (u_{\text{racket}} - c_x) Z_{\text{racket}, i}}{f}, \quad \Delta Y_i = \frac{(v_{\text{wall}} - c_y) Z_{\text{wall}} - (v_{\text{racket}} - c_y) Z_{\text{racket}, i}}{f}$$
-  $$v_{\text{outbound}, i} = \text{clip}\left(\frac{\sqrt{(\Delta X_i)^2 + (\Delta Y_i)^2 + (\Delta Z_i)^2}}{t_{\text{impact}}^* - t_{\text{stroke}}^*} \times 3.6,\; 16.0,\; 115.0\right)\text{ (km/h)}$$
+
+$$
+\Delta X_i = \frac{(u_{\text{wall}} - c_x) Z_{\text{wall}} - (u_{\text{racket}} - c_x) Z_{\text{racket}, i}}{f}, \quad \Delta Y_i = \frac{(v_{\text{wall}} - c_y) Z_{\text{wall}} - (v_{\text{racket}} - c_y) Z_{\text{racket}, i}}{f}
+$$
+
+$$
+v_{\text{outbound}, i} = \text{clip}\left(\frac{\sqrt{(\Delta X_i)^2 + (\Delta Y_i)^2 + (\Delta Z_i)^2}}{t_{\text{impact}}^* - t_{\text{stroke}}^*} \times 3.6,\; 16.0,\; 115.0\right)\text{ (km/h)}
+$$
 
 #### 3. 4-Signature Biomechanical Stroke Classifier with Contact-Side Anchor (`classify_stroke_and_posture`)
 * **Why Simple Midlines Fail on Inside-Out Shots & Diagonal Cameras:** When a player steps around the ball to hit an inside-out Forehand near the body midline—or whips their follow-through across the chest—single-frame 2D hip/shoulder midlines can misclassify Forehands and Backhands.
@@ -210,11 +231,11 @@ A **Kalman Filter** *[linear quadratic state estimation]* maintains a 4D state v
   1. **Preparation & Contact Wrist/Elbow Side (`[-10, 0]` frames):** Tracks the dominant wrist (`kp 10`) and elbow (`kp 8`) relative to the torso spine centerline during takeback and contact (`prep_side_score`, blending the median with the 80th-percentile forehand extension and 20th-percentile backhand coil).
   2. **Swing Follow-Through Velocity Vector (`[-10, 0]` $\rightarrow$ `[+2, +7]` frames):** A right-handed Forehand swings from **Right $\rightarrow$ Left** across the chest ($x_{\text{prep}} > x_{\text{follow}}$), whereas a Backhand uncoils from **Left $\rightarrow$ Right** ($x_{\text{prep}} < x_{\text{follow}}$).
   3. **Hand Dominance & Two-Handed Backhand Coupling (`[-8, 0]` frames):** Compares dominant wrist (`kp 10`) vs. non-dominant wrist (`kp 9`) horizontal ordering and detects two-handed backhand wrist clamping (`wrist_gap < 0.36x` spine length on the non-dominant side).
-  4. **Contact-Side Anchor for Wide Groundstrokes:** Computes `contact_side_anchor = 0.55 * ball_rel + 0.45 * racket_score`. Whenever the ball and `tennis-racket` box at contact sit clearly outside the torso ($|\text{contact\_side\_anchor}| \ge 0.35\times$ spine length), the classifier anchors heavily on the contact ball ($40\%$), racket ($25\%$), preparation wrist ($20\%$), and hand ordering ($15\%$) so cross-body follow-throughs never flip wide Forehands into Backhands.
+  4. **Contact-Side Anchor for Wide Groundstrokes:** Computes `contact_side_anchor = 0.55 * ball_rel + 0.45 * racket_score`. Whenever the ball and `tennis-racket` box at contact sit clearly outside the torso (|`contact_side_anchor`| $\ge 0.35\times$ spine length), the classifier anchors heavily on the contact ball ($40\%$), racket ($25\%$), preparation wrist ($20\%$), and hand ordering ($15\%$) so cross-body follow-throughs never flip wide Forehands into Backhands.
 
 #### 4. Knee Angle & Spine-Normalized Spacing (Coach Cues)
-* **Knee Angle up to and Just After Contact ($220\text{ ms}$ Window):** Players bend their knees deepest *before* racket contact and push upward as they hit. The script scans the $220\text{ ms}$ window up to and just after contact (`f_idx <= stroke_frame + 1`), computes the interior 2D vector angle across the **Hip–Knee–Ankle** joints using the dot-product law $\theta = \arccos\left(\frac{\vec{u} \cdot \vec{v}}{\|\vec{u}\|\|\vec{v}\|}\right)$, and records the 15th-percentile minimum angle (`knee_angle_deg`).
-* **Spine-Normalized Spacing:** When a player rotates sideways into a **Unit Turn** *[coiling shoulders perpendicular to net]*, their 2D horizontal shoulder width shrinks toward zero. Normalizing horizontal ball spacing (`|ball_x - torso_center_x|`) by the **Vertical Torso Spine Length** ($\|\text{Mid}_{\text{shoulder}} - \text{Mid}_{\text{hip}}\|$) provides a spacing ratio (`rel_spacing_ratio`) less affected by sideways turns:
+* **Knee Angle up to and Just After Contact ($220\text{ ms}$ Window):** Players bend their knees deepest *before* racket contact and push upward as they hit. The script scans the $220\text{ ms}$ window up to and just after contact (`f_idx <= stroke_frame + 1`), computes the interior 2D vector angle across the **Hip–Knee–Ankle** joints using the dot-product law $\theta = \arccos\left(\frac{\vec{u} \cdot \vec{v}}{\lVert \vec{u} \rVert \lVert \vec{v} \rVert}\right)$, and records the 15th-percentile minimum angle (`knee_angle_deg`).
+* **Spine-Normalized Spacing:** When a player rotates sideways into a **Unit Turn** *[coiling shoulders perpendicular to net]*, their 2D horizontal shoulder width shrinks toward zero. Normalizing horizontal ball spacing (`|ball_x - torso_center_x|`) by the **Vertical Torso Spine Length** ($\lVert M_{\text{shoulder}} - M_{\text{hip}} \rVert$) provides a spacing ratio (`rel_spacing_ratio`) less affected by sideways turns:
   * `Knee > 158 deg` $\rightarrow$ *"Bend knees more in prep (stiff legs)"*
   * `Spacing < 0.55x` $\rightarrow$ *"Jammed close to body (create spacing)"*
   * `Spacing > 1.55x` $\rightarrow$ *"Reaching outside base (move feet)"*
